@@ -16,15 +16,17 @@ body = {
     {"key": "AGENT_TOKEN", "value": os.environ["AGENT_TOKEN"]},
   ],
 }
-r = requests.post(f"{B}/services", headers=H, json=body, timeout=30)
-if r.status_code == 409:
-    svcs = requests.get(f"{B}/services?name=printbridge&limit=1", headers=H, timeout=20).json()
-    sid = svcs[0]["service"]["id"]
-    print("уже существует:", sid)
-else:
-    r.raise_for_status()
-    sid = r.json()["service"]["id"]
-    print("создан сервис:", sid)
+lst = requests.get(f"{B}/services?name=printbridge&limit=5", headers=H, timeout=20).json()
+sid = None
+for item in lst:
+    sv = item.get("service", item)
+    if sv.get("name") == "printbridge":
+        sid = sv["id"]; print("уже существует:", sid); break
+if not sid:
+    r = requests.post(f"{B}/services", headers=H, json=body, timeout=30)
+    if r.status_code not in (200,201):
+        print("create err:", r.status_code, r.text[:400]); r.raise_for_status()
+    sid = r.json()["service"]["id"]; print("создан сервис:", sid)
 d = requests.post(f"{B}/services/{sid}/deploys", headers=H, json={}, timeout=30)
 print("deploy:", d.status_code)
 for _ in range(40):
