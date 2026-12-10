@@ -1,0 +1,15 @@
+services:
+  - type: web
+    name: printbridge
+    env: docker
+    plan: free
+    dockerfilePath: ./Dockerfile
+    envVars:
+      - key: ADMIN_EMAIL
+        value: mz8787@yandex.ru
+      - key: ADMIN_PASSWORD
+        sync: false
+      - key: UPLOAD_PIN
+        sync: false
+      - key: AGENT_TOKEN
+        sync: false
