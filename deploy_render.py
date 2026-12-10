@@ -27,9 +27,11 @@ else:
     print("создан сервис:", sid)
 d = requests.post(f"{B}/services/{sid}/deploys", headers=H, json={}, timeout=30)
 print("deploy:", d.status_code)
-for _ in range(30):
-    s = requests.get(f"{B}/services/{sid}", headers=H, timeout=20).json()["service"]
-    url = s.get("serviceDetails", {}).get("url")
+for _ in range(40):
+    s = requests.get(f"{B}/services/{sid}", headers=H, timeout=20).json()
+    s = s.get("service", s)
+    url = s.get("serviceDetails", {}).get("url") or s.get("url")
+    print("dashboard:", s.get("dashboardUrl"))
     if url:
         print("SERVICE_URL:", url); break
     time.sleep(5)
