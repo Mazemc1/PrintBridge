@@ -1,0 +1,18 @@
+name: Build PrintAgent exe
+on:
+  workflow_dispatch:
+  push:
+    paths: ["agent/**", ".github/workflows/build-agent.yml"]
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: {python-version: "3.11"}
+      - run: pip install pyinstaller requests
+      - run: pyinstaller --onefile --name PrintAgent agent/agent.py
+      - uses: actions/upload-artifact@v4
+        with:
+          name: PrintAgent
+          path: dist/PrintAgent.exe
