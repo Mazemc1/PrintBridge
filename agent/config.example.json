@@ -1,0 +1,6 @@
+{
+  "server": "https://ТВОЙ-СЕРВИС.onrender.com",
+  "token": "AGENT_TOKEN",
+  "printer": "",
+  "poll": 10
+}
