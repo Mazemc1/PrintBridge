@@ -1,0 +1,24 @@
+name: Build PrintAgent Win7 x86 (Go, static)
+on:
+  workflow_dispatch:
+  push:
+    paths: ["agent-go/**", ".github/workflows/build-agent-win7-go.yml"]
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.20"
+      - name: Build static 32-bit exe
+        shell: pwsh
+        env:
+          CGO_ENABLED: "0"
+          GOARCH: "386"
+          GOOS: "windows"
+        run: go build -ldflags "-s -w" -o PrintAgent-win7-x86.exe ./agent-go
+      - uses: actions/upload-artifact@v4
+        with:
+          name: PrintAgent-win7-x86-go
+          path: PrintAgent-win7-x86.exe
