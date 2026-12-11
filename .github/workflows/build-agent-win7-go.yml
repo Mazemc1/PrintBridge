@@ -13,11 +13,12 @@ jobs:
           go-version: "1.20"
       - name: Build static 32-bit exe
         shell: pwsh
+        working-directory: agent-go
         env:
           CGO_ENABLED: "0"
           GOARCH: "386"
           GOOS: "windows"
-        run: go build -ldflags "-s -w" -o PrintAgent-win7-x86.exe ./agent-go
+        run: go build -ldflags "-s -w" -o ../PrintAgent-win7-x86.exe .
       - uses: actions/upload-artifact@v4
         with:
           name: PrintAgent-win7-x86-go
