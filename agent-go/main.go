@@ -87,9 +87,17 @@ func main() {
 		for _, j := range jobs {
 			fmt.Println("Печатаю:", j.Name, "копий:", j.Copies)
 			report(cfg, cl, j.ID, "printing", "")
-			r2, e := cl.Get(cfg.Server + "/agent/file/" + j.ID)
+			reqF, _ := http.NewRequest("GET", cfg.Server+"/agent/file/"+j.ID, nil)
+			reqF.Header.Set("X-Agent-Token", cfg.Token)
+			r2, e := cl.Do(reqF)
 			if e != nil {
 				report(cfg, cl, j.ID, "error", e.Error())
+				continue
+			}
+			if r2.StatusCode != 200 {
+				body, _ := io.ReadAll(r2.Body)
+				r2.Body.Close()
+				report(cfg, cl, j.ID, "error", fmt.Sprintf("download http %d: %s", r2.StatusCode, string(body)))
 				continue
 			}
 			tmp := filepath.Join(os.TempDir(), "pb_"+j.ID+".pdf")
