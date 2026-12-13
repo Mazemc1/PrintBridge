@@ -1,0 +1,30 @@
+name: Check Render Status
+on: workflow_dispatch
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check Render service
+        run: |
+          echo "=== Проверка сервиса Render ==="
+          RESPONSE=$(curl -s -w "\nHTTP_CODE:%{http_code}" https://api.render.com/v1/services/srv-dcdg2ufb9u1s73bbdubg \
+            -H "Authorization: Bearer ${{ secrets.RENDER_API_KEY }}" \
+            -H "Accept: application/json")
+          HTTP_CODE=$(echo "$RESPONSE" | grep "HTTP_CODE:" | cut -d: -f2)
+          BODY=$(echo "$RESPONSE" | grep -v "HTTP_CODE:")
+          echo "HTTP Status: $HTTP_CODE"
+          echo "Response: $BODY"
+          
+          echo ""
+          echo "=== Последние деплои ==="
+          curl -s https://api.render.com/v1/services/srv-dcdg2ufb9u1s73bbdubg/deploys?limit=3 \
+            -H "Authorization: Bearer ${{ secrets.RENDER_API_KEY }}" \
+            -H "Accept: application/json" | python3 -m json.tool
+          
+          echo ""
+          echo "=== Форсированный деплой ==="
+          curl -s -X POST https://api.render.com/v1/services/srv-dcdg2ufb9u1s73bbdubg/deploys \
+            -H "Authorization: Bearer ${{ secrets.RENDER_API_KEY }}" \
+            -H "Accept: application/json" \
+            -H "Content-Type: application/json" \
+            -d '{}' | python3 -m json.tool
