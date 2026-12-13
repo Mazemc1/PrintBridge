@@ -96,10 +96,14 @@ async def upload(pin: str = Form(...), copies: int = Form(1), file: UploadFile =
 @app.post("/pay/{jid}", response_class=HTMLResponse)
 def pay(jid: str, ct: str = Form(...)):
     j = JOBS.get(jid)
-    if not j or j["ct"]!=ct: return page("<p>❌ Задание не найдено.</p>")
+    if not j or j["ct"]!=ct:
+        print(f"⚠️ pay: jid={jid} not found or ct mismatch")
+        return page("<p>❌ Задание не найдено.</p>")
+    print(f"✅ pay: jid={jid} ct={ct} mode={PAYMENT_MODE}")
     if PAYMENT_MODE == "test":
         j["state"] = "paid"
         save_history()
+        print(f"✅ paid: {jid}")
         return page(f"<p>✅ Тестовая оплата прошла. Статус: <b>{STATUSES_RU['paid']}</b></p>"
                     f"<p>Агент заберёт задание и напечатает. <a href=/status/{jid}>Статус</a></p>")
     order_id = f"pb-{jid}"
@@ -170,7 +174,7 @@ def panel(request: Request):
     rows = ""
     total_revenue = 0
     for k,v in sorted(JOBS.items(), key=lambda x: x[1].get("created",0), reverse=True):
-        ts = time.strftime("%d.%m %H:%M", time.localtime(v.get("created",0))) if v.get("created") else "-"
+        ts = time.strftime("%d.%m %H:%M", time.gmtime(v.get("created",0)+10800)) if v.get("created") else "-"
         ru = STATUSES_RU.get(v["state"], v["state"])
         color = {"done":"#16a34a","paid":"#2563eb","printing":"#f59e0b","error":"#dc2626","cancelled":"#9ca3af","awaiting_payment":"#6b7280"}.get(v["state"],"#000")
         rows += f"<tr><td>{ts}</td><td>{k[:6]}</td><td style=color:{color}>{ru}</td><td>{v.get('total',0)}₽</td><td>{v['name'][:30]}</td><td>{v.get('pages','?')}×{v.get('copies','?')}</td></tr>"
