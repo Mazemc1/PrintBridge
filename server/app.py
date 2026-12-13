@@ -202,7 +202,7 @@ def agent_file(jid: str, x_agent_token: str = Header(None)):
     _agent(x_agent_token)
     j=JOBS.get(jid)
     if not j: raise HTTPException(404)
-    if j["state"] != "paid": raise HTTPException(400, "not paid")
+    if j["state"] not in ("paid", "printing"): raise HTTPException(400, "not paid")
     j["state"]="printing"
     return FileResponse(j["pdf"], filename=f"{jid}.pdf")
 
