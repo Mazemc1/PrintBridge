@@ -13,3 +13,7 @@ services:
         sync: false
       - key: AGENT_TOKEN
         sync: false
+      - key: PRICE_PER_COPY_RUB
+        value: "15"
+      - key: PAYMENT_MODE
+        value: test
