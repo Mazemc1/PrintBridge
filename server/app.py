@@ -1,7 +1,7 @@
-import os, uuid, shutil, subprocess, secrets
+import os, uuid, shutil, subprocess, secrets, time
 from pathlib import Path
 from fastapi import FastAPI, UploadFile, File, Form, Request, Header, HTTPException
-from fastapi.responses import HTMLResponse, FileResponse, JSONResponse
+from fastapi.responses import HTMLResponse, FileResponse
 from pypdf import PdfReader
 from PIL import Image
 
@@ -10,12 +10,25 @@ ADMIN_EMAIL = os.getenv("ADMIN_EMAIL", "mz8787@yandex.ru")
 ADMIN_PASSWORD = os.getenv("ADMIN_PASSWORD", "")
 AGENT_TOKEN = os.getenv("AGENT_TOKEN", "")
 PIN = os.getenv("UPLOAD_PIN", "1234")
+PRICE_PER_COPY_RUB = int(os.getenv("PRICE_PER_COPY_RUB", "15"))
+PAYMENT_MODE = os.getenv("PAYMENT_MODE", "test")
 JOBS = {}
 SESSIONS = set()
 IMG = {".png",".jpg",".jpeg",".bmp",".gif",".tif",".tiff",".webp"}
 app = FastAPI()
 
-def page(n): return HTMLResponse(f"<html><head><meta charset=utf-8><meta name=viewport content='width=device-width,initial-scale=1'><title>PrintBridge</title><style>body{{font-family:system-ui;max-width:560px;margin:40px auto;padding:0 16px}}input,button,select{{font-size:16px;padding:10px;margin:6px 0;width:100%;box-sizing:border-box}}button{{background:#2563eb;color:#fff;border:0;border-radius:8px}}.card{{border:1px solid #ddd;border-radius:12px;padding:16px}}</style></head><body>{n}</body></html>")
+STATUSES_RU = {
+    "awaiting_payment": "Ожидает оплаты",
+    "paid": "Оплачено",
+    "printing": "Печатается",
+    "done": "Напечатано",
+    "error": "Ошибка",
+    "cancelled": "Отменено",
+    "expired": "Истекло время оплаты",
+}
+
+def page(body):
+    return HTMLResponse(f"<html><head><meta charset=utf-8><meta name=viewport content='width=device-width,initial-scale=1'><title>PrintBridge</title><style>body{{font-family:system-ui;max-width:560px;margin:40px auto;padding:0 16px}}input,button,select{{font-size:16px;padding:10px;margin:6px 0;width:100%;box-sizing:border-box}}button{{background:#2563eb;color:#fff;border:0;border-radius:8px}}.card{{border:1px solid #ddd;border-radius:12px;padding:16px}}.price{{font-size:20px;font-weight:700;color:#16a34a}}</style></head><body>{body}</body></html>")
 
 def to_pdf(src: Path, dst: Path):
     if src.suffix.lower()==".pdf":
@@ -38,7 +51,8 @@ def home():
         "<label>PIN-код</label><input name=pin type=password required>"
         "<label>Документ (PDF/Word/Excel/фото)</label><input name=file type=file required>"
         "<label>Копий</label><input name=copies type=number value=1 min=1 max=20>"
-        "<button>Отправить на печать</button></form></div>")
+        "<button>Далее</button></form></div>"
+        f"<p style=color:#666>Стоимость: <b>{PRICE_PER_COPY_RUB} ₽</b> за копию</p>")
 
 @app.post("/", response_class=HTMLResponse)
 @app.post("/upload", response_class=HTMLResponse)
@@ -53,25 +67,69 @@ async def upload(pin: str = Form(...), copies: int = Form(1), file: UploadFile =
     except Exception as e:
         return page(f"<p>❌ Не удалось обработать файл: {e}</p><a href=/>Назад</a>")
     copies = max(1, min(20, copies))
+    total = copies * PRICE_PER_COPY_RUB
     ct = secrets.token_hex(8)
-    JOBS[jid] = {"name":file.filename,"copies":copies,"pages":pages,"state":"await_confirm","ct":ct,"pdf":str(dst)}
-    return page(f"<div class=card><h3>Подтверждение печати</h3><p>Документ: <b>{file.filename}</b><br>Страниц: <b>{pages}</b> × копий: <b>{copies}</b> = <b>{pages*copies}</b> листов</p>"
-        f"<form method=post action=/confirm/{jid}><input type=hidden name=ct value={ct}>"
-        "<button name=action value=yes>✅ Печатать</button>"
-        "<button name=action value=no style='background:#9ca3af'>Отмена</button></form></div>")
+    JOBS[jid] = {"name":file.filename,"copies":copies,"pages":pages,"state":"awaiting_payment","ct":ct,"pdf":str(dst),"total":total,"created":time.time()}
+    return page(f"<div class=card><h3>Подтверждение</h3><p>Документ: <b>{file.filename}</b><br>Страниц: <b>{pages}</b> × копий: <b>{copies}</b> = <b>{pages*copies}</b> листов</p>"
+        f"<p class=price>К оплате: {total} ₽</p>"
+        f"<form method=post action=/pay/{jid}><input type=hidden name=ct value={ct}>"
+        "<button>💳 Оплатить и распечатать</button></form>"
+        f"<form method=post action=/cancel/{jid} style=margin-top:8px><input type=hidden name=ct value={ct}>"
+        "<button style=background:#9ca3af>Отмена</button></form></div>")
 
-@app.post("/confirm/{jid}", response_class=HTMLResponse)
-def confirm(jid: str, ct: str = Form(...), action: str = Form(...)):
+@app.post("/pay/{jid}", response_class=HTMLResponse)
+def pay(jid: str, ct: str = Form(...)):
     j = JOBS.get(jid)
     if not j or j["ct"]!=ct: return page("<p>❌ Задание не найдено.</p>")
-    j["state"] = "queued" if action=="yes" else "cancelled"
-    return page(f"<p>{'✅ Отправлено на печать.' if action=='yes' else 'Отменено.'}</p><p>Статус: <a href=/status/{jid}>смотреть</a></p>")
+    if PAYMENT_MODE == "test":
+        j["state"] = "paid"
+        return page(f"<p>✅ Тестовая оплата прошла. Статус: <b>{STATUSES_RU['paid']}</b></p>"
+                    f"<p>Агент заберёт задание и напечатает. <a href=/status/{jid}>Статус</a></p>")
+    order_id = f"pb-{jid}"
+    amount_kop = j["total"] * 100
+    pay_url = f"/sberpay/{jid}?amount={amount_kop}&order={order_id}"
+    return page(f"<div class=card><p>Сумма: <b>{j['total']} ₽</b></p>"
+                f"<p>Нажмите кнопку ниже для оплаты через Сбербанк:</p>"
+                f"<a href={pay_url}><button>💳 Оплатить {j['total']} ₽</button></a>"
+                f"<p style=color:#666;font-size:12px>После оплаты агент автоматически напечатает документ.</p></div>")
+
+@app.get("/sberpay/{jid}")
+def sberpay(jid: str, amount: int = 0, order: str = ""):
+    return page(f"<div class=card><h3>Оплата через Сбербанк</h3>"
+                f"<p>Сумма: <b>{amount/100:.2f} ₽</b></p>"
+                f"<p>Заказ: {order}</p>"
+                f"<p style=color:#666>Здесь будет форма Сбера после подключения API.</p>"
+                f"<form method=post action=/webhook/sber><input type=hidden name=order_id value={order}>"
+                f"<input type=hidden name=status value=PAID><button>Имитировать оплату</button></form></div>")
+
+@app.post("/webhook/sber", response_class=HTMLResponse)
+def sber_webhook(order_id: str = Form(...), status: str = Form(...)):
+    jid = order_id.replace("pb-","") if order_id.startswith("pb-") else order_id
+    j = JOBS.get(jid)
+    if not j: return page("<p>Заказ не найден.</p>")
+    if status.upper() == "PAID":
+        j["state"] = "paid"
+        return page(f"<p>✅ Оплата получена. Статус: <b>{STATUSES_RU['paid']}</b></p>"
+                    f"<p><a href=/status/{jid}>Проверить статус печати</a></p>")
+    return page("<p>Статус оплаты не подтверждён.</p>")
+
+@app.post("/cancel/{jid}", response_class=HTMLResponse)
+def cancel(jid: str, ct: str = Form(...)):
+    j = JOBS.get(jid)
+    if not j or j["ct"]!=ct: return page("<p>❌ Задание не найдено.</p>")
+    j["state"] = "cancelled"
+    return page(f"<p>Отменено. <a href=/>Новый документ</a></p>")
 
 @app.get("/status/{jid}", response_class=HTMLResponse)
 def status(jid: str):
     j = JOBS.get(jid)
     if not j: return page("<p>Задание не найдено.</p>")
-    return page(f"<div class=card><p>{j['name']}</p><p>Статус: <b>{j['state']}</b></p><p>{j.get('msg','')}</p></div>")
+    ru = STATUSES_RU.get(j["state"], j["state"])
+    return page(f"<div class=card><p><b>{j['name']}</b></p>"
+                f"<p>Статус: <b>{ru}</b></p>"
+                f"<p>{j.get('msg','')}</p>"
+                f"<p>Страниц: {j['pages']} × Копий: {j['copies']} = {j['pages']*j['copies']} листов</p>"
+                f"<p>Сумма: {j['total']} ₽</p></div>")
 
 @app.get("/admin", response_class=HTMLResponse)
 def admin_login():
@@ -90,7 +148,10 @@ def _auth(request: Request):
 @app.get("/admin/panel", response_class=HTMLResponse)
 def panel(request: Request):
     if not _auth(request): return page("<p>Нет доступа.</p><a href=/admin>Войти</a>")
-    return page(f"<div class=card><p>Текущий PIN: <b>{PIN}</b></p><form method=post action=/admin/pin><input name=newpin placeholder='новый PIN'><button>Сменить PIN</button></form></div>")
+    rows = "".join(f"<tr><td>{k}</td><td>{STATUSES_RU.get(v['state'],v['state'])}</td><td>{v['total']}₽</td><td>{v['name']}</td></tr>" for k,v in JOBS.items())
+    return page(f"<div class=card><p>Текущий PIN: <b>{PIN}</b></p>"
+                f"<form method=post action=/admin/pin><input name=newpin placeholder='новый PIN'><button>Сменить PIN</button></form>"
+                f"<h3>Заказы</h3><table border=1 cellpadding=6><tr><th>ID</th><th>Статус</th><th>Сумма</th><th>Файл</th></tr>{rows}</table></div>")
 
 @app.post("/admin/pin", response_class=HTMLResponse)
 def set_pin(request: Request, newpin: str = Form(...)):
@@ -105,13 +166,15 @@ def _agent(x_agent_token: str = Header(None)):
 @app.get("/agent/jobs")
 def agent_jobs(x_agent_token: str = Header(None)):
     _agent(x_agent_token)
-    return [{"id":k,"copies":v["copies"],"pages":v["pages"],"name":v["name"]} for k,v in JOBS.items() if v["state"]=="queued"]
+    return [{"id":k,"copies":v["copies"],"pages":v["pages"],"name":v["name"],"total":v["total"]}
+            for k,v in JOBS.items() if v["state"]=="paid"]
 
 @app.get("/agent/file/{jid}")
 def agent_file(jid: str, x_agent_token: str = Header(None)):
     _agent(x_agent_token)
     j=JOBS.get(jid)
     if not j: raise HTTPException(404)
+    if j["state"] != "paid": raise HTTPException(400, "not paid")
     j["state"]="printing"
     return FileResponse(j["pdf"], filename=f"{jid}.pdf")
 
