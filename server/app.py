@@ -1,4 +1,4 @@
-import os, uuid, shutil, subprocess, secrets, time
+import os, uuid, shutil, subprocess, secrets, time, json
 from pathlib import Path
 from fastapi import FastAPI, UploadFile, File, Form, Request, Header, HTTPException
 from fastapi.responses import HTMLResponse, FileResponse
@@ -14,6 +14,7 @@ PRICE_PER_COPY_RUB = int(os.getenv("PRICE_PER_COPY_RUB", "15"))
 PAYMENT_MODE = os.getenv("PAYMENT_MODE", "test")
 JOBS = {}
 SESSIONS = set()
+HISTORY_FILE = DATA / "history.json"
 IMG = {".png",".jpg",".jpeg",".bmp",".gif",".tif",".tiff",".webp"}
 app = FastAPI()
 
@@ -27,8 +28,22 @@ STATUSES_RU = {
     "expired": "Истекло время оплаты",
 }
 
+def save_history():
+    try:
+        with open(HISTORY_FILE, "w", encoding="utf-8") as f:
+            json.dump(JOBS, f, ensure_ascii=False, indent=2)
+    except Exception: pass
+
+def load_history():
+    if HISTORY_FILE.exists():
+        try:
+            with open(HISTORY_FILE, "r", encoding="utf-8") as f:
+                JOBS.update(json.load(f))
+        except Exception: pass
+load_history()
+
 def page(body):
-    return HTMLResponse(f"<html><head><meta charset=utf-8><meta name=viewport content='width=device-width,initial-scale=1'><title>PrintBridge</title><style>body{{font-family:system-ui;max-width:560px;margin:40px auto;padding:0 16px}}input,button,select{{font-size:16px;padding:10px;margin:6px 0;width:100%;box-sizing:border-box}}button{{background:#2563eb;color:#fff;border:0;border-radius:8px}}.card{{border:1px solid #ddd;border-radius:12px;padding:16px}}.price{{font-size:20px;font-weight:700;color:#16a34a}}</style></head><body>{body}</body></html>")
+    return HTMLResponse(f"<html><head><meta charset=utf-8><meta name=viewport content='width=device-width,initial-scale=1'><title>PrintBridge</title><style>body{{font-family:system-ui;max-width:700px;margin:40px auto;padding:0 16px}}input,button,select{{font-size:16px;padding:10px;margin:6px 0;width:100%;box-sizing:border-box}}button{{background:#2563eb;color:#fff;border:0;border-radius:8px}}.card{{border:1px solid #ddd;border-radius:12px;padding:16px}}.price{{font-size:20px;font-weight:700;color:#16a34a}}table{{width:100%;border-collapse:collapse}}td,th{{padding:6px;border:1px solid #ddd;font-size:14px}}</style></head><body>{body}</body></html>")
 
 def to_pdf(src: Path, dst: Path):
     if src.suffix.lower()==".pdf":
@@ -70,6 +85,7 @@ async def upload(pin: str = Form(...), copies: int = Form(1), file: UploadFile =
     total = copies * PRICE_PER_COPY_RUB
     ct = secrets.token_hex(8)
     JOBS[jid] = {"name":file.filename,"copies":copies,"pages":pages,"state":"awaiting_payment","ct":ct,"pdf":str(dst),"total":total,"created":time.time()}
+    save_history()
     return page(f"<div class=card><h3>Подтверждение</h3><p>Документ: <b>{file.filename}</b><br>Страниц: <b>{pages}</b> × копий: <b>{copies}</b> = <b>{pages*copies}</b> листов</p>"
         f"<p class=price>К оплате: {total} ₽</p>"
         f"<form method=post action=/pay/{jid}><input type=hidden name=ct value={ct}>"
@@ -83,6 +99,7 @@ def pay(jid: str, ct: str = Form(...)):
     if not j or j["ct"]!=ct: return page("<p>❌ Задание не найдено.</p>")
     if PAYMENT_MODE == "test":
         j["state"] = "paid"
+        save_history()
         return page(f"<p>✅ Тестовая оплата прошла. Статус: <b>{STATUSES_RU['paid']}</b></p>"
                     f"<p>Агент заберёт задание и напечатает. <a href=/status/{jid}>Статус</a></p>")
     order_id = f"pb-{jid}"
@@ -109,6 +126,7 @@ def sber_webhook(order_id: str = Form(...), status: str = Form(...)):
     if not j: return page("<p>Заказ не найден.</p>")
     if status.upper() == "PAID":
         j["state"] = "paid"
+        save_history()
         return page(f"<p>✅ Оплата получена. Статус: <b>{STATUSES_RU['paid']}</b></p>"
                     f"<p><a href=/status/{jid}>Проверить статус печати</a></p>")
     return page("<p>Статус оплаты не подтверждён.</p>")
@@ -118,6 +136,7 @@ def cancel(jid: str, ct: str = Form(...)):
     j = JOBS.get(jid)
     if not j or j["ct"]!=ct: return page("<p>❌ Задание не найдено.</p>")
     j["state"] = "cancelled"
+    save_history()
     return page(f"<p>Отменено. <a href=/>Новый документ</a></p>")
 
 @app.get("/status/{jid}", response_class=HTMLResponse)
@@ -148,10 +167,19 @@ def _auth(request: Request):
 @app.get("/admin/panel", response_class=HTMLResponse)
 def panel(request: Request):
     if not _auth(request): return page("<p>Нет доступа.</p><a href=/admin>Войти</a>")
-    rows = "".join(f"<tr><td>{k}</td><td>{STATUSES_RU.get(v['state'],v['state'])}</td><td>{v['total']}₽</td><td>{v['name']}</td></tr>" for k,v in JOBS.items())
+    rows = ""
+    total_revenue = 0
+    for k,v in sorted(JOBS.items(), key=lambda x: x[1].get("created",0), reverse=True):
+        ts = time.strftime("%d.%m %H:%M", time.localtime(v.get("created",0))) if v.get("created") else "-"
+        ru = STATUSES_RU.get(v["state"], v["state"])
+        color = {"done":"#16a34a","paid":"#2563eb","printing":"#f59e0b","error":"#dc2626","cancelled":"#9ca3af","awaiting_payment":"#6b7280"}.get(v["state"],"#000")
+        rows += f"<tr><td>{ts}</td><td>{k[:6]}</td><td style=color:{color}>{ru}</td><td>{v.get('total',0)}₽</td><td>{v['name'][:30]}</td><td>{v.get('pages','?')}×{v.get('copies','?')}</td></tr>"
+        if v["state"] in ("done","paid"):
+            total_revenue += v.get("total",0)
     return page(f"<div class=card><p>Текущий PIN: <b>{PIN}</b></p>"
                 f"<form method=post action=/admin/pin><input name=newpin placeholder='новый PIN'><button>Сменить PIN</button></form>"
-                f"<h3>Заказы</h3><table border=1 cellpadding=6><tr><th>ID</th><th>Статус</th><th>Сумма</th><th>Файл</th></tr>{rows}</table></div>")
+                f"<p style=color:#16a34a;font-weight:700>Выручка: {total_revenue} ₽</p>"
+                f"<h3>История заказов</h3><table border=1 cellpadding=6><tr><th>Время</th><th>ID</th><th>Статус</th><th>Сумма</th><th>Файл</th><th>Стр×Коп</th></tr>{rows}</table></div>")
 
 @app.post("/admin/pin", response_class=HTMLResponse)
 def set_pin(request: Request, newpin: str = Form(...)):
@@ -185,4 +213,5 @@ async def agent_status(jid: str, request: Request, x_agent_token: str = Header(N
     if not j: raise HTTPException(404)
     d=await request.json()
     j["state"]=d.get("state","done"); j["msg"]=d.get("msg","")
+    save_history()
     return {"ok":True}
