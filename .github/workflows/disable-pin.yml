@@ -1,0 +1,14 @@
+name: Disable PIN (open office flow)
+on: workflow_dispatch
+jobs:
+  disable:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Remove UPLOAD_PIN env and redeploy
+        run: |
+          echo "delete UPLOAD_PIN:"
+          curl -s -X DELETE "https://api.render.com/v1/services/srv-dcdg2ufb9u1s73bbdubg/env-vars/UPLOAD_PIN" \
+            -H "Authorization: Bearer ${{ secrets.RENDER_API_KEY }}" -w "HTTP:%{http_code}\n"
+          echo "redeploy:"
+          curl -s -X POST "https://api.render.com/v1/services/srv-dcdg2ufb9u1s73bbdubg/deploys" \
+            -H "Authorization: Bearer ${{ secrets.RENDER_API_KEY }}" -H "Content-Type: application/json" -d '{}' | head -c 300
