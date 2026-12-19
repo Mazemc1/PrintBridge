@@ -12,6 +12,8 @@ AGENT_TOKEN = os.getenv("AGENT_TOKEN", "")
 PIN = os.getenv("UPLOAD_PIN", "1234")
 PRICE_PER_COPY_RUB = int(os.getenv("PRICE_PER_COPY_RUB", "15"))
 PAYMENT_MODE = os.getenv("PAYMENT_MODE", "test")
+INN = "344347171324"
+OGRNIP = "323508100340794"
 JOBS = {}
 SESSIONS = set()
 HISTORY_FILE = DATA / "history.json"
@@ -67,7 +69,8 @@ def home():
         "<label>Документ (PDF/Word/Excel/фото)</label><input name=file type=file required>"
         "<label>Копий</label><input name=copies type=number value=1 min=1 max=20>"
         "<button>Далее</button></form></div>"
-        f"<p style=color:#666>Стоимость: <b>{PRICE_PER_COPY_RUB} ₽</b> за копию</p>")
+        f"<p style=color:#666>Стоимость: <b>{PRICE_PER_COPY_RUB} ₽</b> за копию</p>"
+        "<p><a href=/requisites>Реквизиты ИП</a></p>")
 
 @app.post("/", response_class=HTMLResponse)
 @app.post("/upload", response_class=HTMLResponse)
@@ -105,12 +108,14 @@ def pay(jid: str, ct: str = Form(...)):
         save_history()
         print(f"✅ paid: {jid}")
         return page(f"<p>✅ Тестовая оплата прошла. Статус: <b>{STATUSES_RU['paid']}</b></p>"
-                    f"<p>Агент заберёт задание и напечатает. <a href=/status/{jid}>Статус</a></p>")
+                    f"<p>Агент заберёт задание и напечатает. <a href=/status/{jid}>Статус</a></p>"
+                    "<p><a href=/requisites>Реквизиты ИП</a></p>")
     order_id = f"pb-{jid}"
     amount_kop = j["total"] * 100
     pay_url = f"/sberpay/{jid}?amount={amount_kop}&order={order_id}"
     return page(f"<div class=card><p>Сумма: <b>{j['total']} ₽</b></p>"
                 f"<p>Нажмите кнопку ниже для оплаты через Сбербанк:</p>"
+                "<p><a href=/requisites>Реквизиты ИП</a></p>"
                 f"<a href={pay_url}><button>💳 Оплатить {j['total']} ₽</button></a>"
                 f"<p style=color:#666;font-size:12px>После оплаты агент автоматически напечатает документ.</p></div>")
 
@@ -153,6 +158,13 @@ def status(jid: str):
                 f"<p>{j.get('msg','')}</p>"
                 f"<p>Страниц: {j['pages']} × Копий: {j['copies']} = {j['pages']*j['copies']} листов</p>"
                 f"<p>Сумма: {j['total']} ₽</p></div>")
+
+@app.get("/requisites", response_class=HTMLResponse)
+def requisites():
+    return page("<h2>Реквизиты ИП</h2><div class=card>"
+                "<p>ИНН: <b>" + INN + "</b></p>"
+                "<p>ОГРНИП: <b>" + OGRNIP + "</b></p>"
+                "<p><a href=/>На главную</a></p></div>")
 
 @app.get("/admin", response_class=HTMLResponse)
 def admin_login():
