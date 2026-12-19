@@ -12,6 +12,7 @@ AGENT_TOKEN = os.getenv("AGENT_TOKEN", "")
 PIN = os.getenv("UPLOAD_PIN", "1234")
 PRICE_PER_COPY_RUB = int(os.getenv("PRICE_PER_COPY_RUB", "15"))
 PAYMENT_MODE = os.getenv("PAYMENT_MODE", "test")
+OFFICE_ADDRESS = os.getenv("OFFICE_ADDRESS", "Московская область, г. Люберцы (адрес офиса)")
 INN = "344347171324"
 OGRNIP = "323508100340794"
 JOBS = {}
@@ -45,7 +46,7 @@ def load_history():
 load_history()
 
 def page(body):
-    return HTMLResponse(f"<html><head><meta charset=utf-8><meta name=viewport content='width=device-width,initial-scale=1'><title>PrintBridge</title><style>body{{font-family:system-ui;max-width:700px;margin:40px auto;padding:0 16px}}input,button,select{{font-size:16px;padding:10px;margin:6px 0;width:100%;box-sizing:border-box}}button{{background:#2563eb;color:#fff;border:0;border-radius:8px}}.card{{border:1px solid #ddd;border-radius:12px;padding:16px}}.price{{font-size:20px;font-weight:700;color:#16a34a}}table{{width:100%;border-collapse:collapse}}td,th{{padding:6px;border:1px solid #ddd;font-size:14px}}</style></head><body>{body}</body></html>")
+    return HTMLResponse(f"<html><head><meta charset=utf-8><meta name=viewport content='width=device-width,initial-scale=1'><title>PrintBridge</title><style>body{{font-family:system-ui;max-width:700px;margin:40px auto;padding:0 16px}}input,button,select{{font-size:16px;padding:10px;margin:6px 0;width:100%;box-sizing:border-box}}button{{background:#2563eb;color:#fff;border:0;border-radius:8px}}.card{{border:1px solid #ddd;border-radius:12px;padding:16px}}.price{{font-size:20px;font-weight:700;color:#16a34a}}table{{width:100%;border-collapse:collapse}}td,th{{padding:6px;border:1px solid #ddd;font-size:14px}}</style></head><body>{body}<hr style=margin-top:24px><p style=font-size:13px;color:#666><a href=/offer>Оферта</a> · <a href=/contacts>Контакты и реквизиты</a><br>ИП Земцов Михаил Андреевич · ИНН 344347171324 · ОГРНИП 323508100340794</p></body></html>")
 
 def to_pdf(src: Path, dst: Path):
     if src.suffix.lower()==".pdf":
@@ -64,18 +65,22 @@ def count_pages(p):
 
 @app.get("/", response_class=HTMLResponse)
 def home():
-    return page("<h2>🖨 PrintBridge</h2><div class=card><form method=post action=/upload enctype=multipart/form-data>"
-        "<label>PIN-код</label><input name=pin type=password required>"
-        "<label>Документ (PDF/Word/Excel/фото)</label><input name=file type=file required>"
-        "<label>Копий</label><input name=copies type=number value=1 min=1 max=20>"
-        "<button>Далее</button></form></div>"
-        f"<p style=color:#666>Стоимость: <b>{PRICE_PER_COPY_RUB} ₽</b> за копию</p>"
-        "<p><a href=/requisites>Реквизиты ИП</a></p>")
+    pin_field = "<label>PIN-код</label><input name=pin type=password required>" if PIN else ""
+    return page("<h2>🖨 PrintBridge — печать документов</h2>"
+        "<div class=card><p><b>Услуга:</b> печать ваших документов на лазерном принтере (ч/б, A4).<br>"
+        "<b>Цена:</b> 15 ₽ за одну копию документа (фиксированная). Итоговая сумма = 15 ₽ × число копий, показывается до оплаты.<br>"
+        "<b>Как получить:</b> после оплаты документ сразу печатается на принтере в офисе — заберите готовую распечатку у принтера (самовывоз, доставка не требуется).</p>"
+        "<form method=post action=/upload enctype=multipart/form-data>"
+        + pin_field +
+        "<label>Документ (PDF, Word, Excel, фото)</label><input name=file type=file required>"
+        "<label>Количество копий</label><input name=copies type=number value=1 min=1 max=20>"
+        "<button>Далее — расчёт стоимости</button></form></div>"
+        "<p style=color:#666;font-size:14px>Оплачивая, вы принимаете условия <a href=/offer>оферты</a>. Вопросы: <a href=/contacts>контакты</a>.</p>")
 
 @app.post("/", response_class=HTMLResponse)
 @app.post("/upload", response_class=HTMLResponse)
-async def upload(pin: str = Form(...), copies: int = Form(1), file: UploadFile = File(...)):
-    if pin != PIN: return page("<p>❌ Неверный PIN.</p><a href=/>Назад</a>")
+async def upload(pin: str = Form(""), copies: int = Form(1), file: UploadFile = File(...)):
+    if PIN and pin != PIN: return page("<p>❌ Неверный PIN.</p><a href=/>Назад</a>")
     jid = uuid.uuid4().hex[:10]
     src = DATA / f"{jid}_{file.filename}"
     with open(src,"wb") as f: shutil.copyfileobj(file.file, f)
