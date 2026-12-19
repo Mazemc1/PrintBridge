@@ -9,7 +9,7 @@ DATA = Path(os.getenv("DATA_DIR", "/tmp/printbridge")); DATA.mkdir(parents=True,
 ADMIN_EMAIL = os.getenv("ADMIN_EMAIL", "mz8787@yandex.ru")
 ADMIN_PASSWORD = os.getenv("ADMIN_PASSWORD", "")
 AGENT_TOKEN = os.getenv("AGENT_TOKEN", "")
-PIN = os.getenv("UPLOAD_PIN", "1234")
+PIN = os.getenv("UPLOAD_PIN", "")
 PRICE_PER_COPY_RUB = int(os.getenv("PRICE_PER_COPY_RUB", "15"))
 PAYMENT_MODE = os.getenv("PAYMENT_MODE", "test")
 OFFICE_ADDRESS = os.getenv("OFFICE_ADDRESS", "Московская область, г. Люберцы (адрес офиса)")
