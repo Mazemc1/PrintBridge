@@ -1,7 +1,7 @@
-import os, uuid, shutil, subprocess, secrets, time, json
+import os, uuid, shutil, subprocess, secrets, time, json, urllib.request, base64 as b64
 from pathlib import Path
 from fastapi import FastAPI, UploadFile, File, Form, Request, Header, HTTPException
-from fastapi.responses import HTMLResponse, FileResponse
+from fastapi.responses import HTMLResponse, FileResponse, RedirectResponse
 from pypdf import PdfReader
 from PIL import Image
 
@@ -13,6 +13,9 @@ PIN = os.getenv("UPLOAD_PIN", "")
 PRICE_PER_COPY_RUB = int(os.getenv("PRICE_PER_COPY_RUB", "15"))
 PAYMENT_MODE = os.getenv("PAYMENT_MODE", "test")
 OFFICE_ADDRESS = os.getenv("OFFICE_ADDRESS", "Московская область, г. Люберцы (адрес офиса)")
+YOOKASSA_SHOP_ID = os.getenv("YOOKASSA_SHOP_ID", "")
+YOOKASSA_SECRET_KEY = os.getenv("YOOKASSA_SECRET_KEY", "")
+PUBLIC_URL = os.getenv("PUBLIC_URL", "https://printbridge-mn0g.onrender.com")
 INN = "344347171324"
 OGRNIP = "323508100340794"
 JOBS = {}
@@ -44,6 +47,17 @@ def load_history():
                 JOBS.update(json.load(f))
         except Exception: pass
 load_history()
+
+def _yk(method, path, body=None):
+    req = urllib.request.Request("https://api.yookassa.ru/v3"+path, method=method)
+    cred = b64.b64encode(f"{YOOKASSA_SHOP_ID}:{YOOKASSA_SECRET_KEY}".encode()).decode()
+    req.add_header("Authorization", "Basic "+cred)
+    req.add_header("Idempotence-Key", str(uuid.uuid4()))
+    data = None
+    if body is not None:
+        data = json.dumps(body).encode(); req.add_header("Content-Type","application/json")
+    with urllib.request.urlopen(req, data=data, timeout=20) as r:
+        return json.loads(r.read().decode())
 
 def page(body):
     return HTMLResponse(f"<html><head><meta charset=utf-8><meta name=viewport content='width=device-width,initial-scale=1'><title>PrintBridge</title><style>body{{font-family:system-ui;max-width:700px;margin:40px auto;padding:0 16px}}input,button,select{{font-size:16px;padding:10px;margin:6px 0;width:100%;box-sizing:border-box}}button{{background:#2563eb;color:#fff;border:0;border-radius:8px}}.card{{border:1px solid #ddd;border-radius:12px;padding:16px}}.price{{font-size:20px;font-weight:700;color:#16a34a}}table{{width:100%;border-collapse:collapse}}td,th{{padding:6px;border:1px solid #ddd;font-size:14px}}</style></head><body>{body}<hr style=margin-top:24px><p style=font-size:13px;color:#666><a href=/offer>Оферта</a> · <a href=/contacts>Контакты и реквизиты</a><br>ИП Земцов Михаил Андреевич · ИНН 344347171324 · ОГРНИП 323508100340794</p></body></html>")
@@ -108,6 +122,19 @@ def pay(jid: str, ct: str = Form(...)):
         print(f"⚠️ pay: jid={jid} not found or ct mismatch")
         return page("<p>❌ Задание не найдено.</p>")
     print(f"✅ pay: jid={jid} ct={ct} mode={PAYMENT_MODE}")
+    if PAYMENT_MODE == "yookassa":
+        try:
+            p = _yk("POST", "/payments", {
+                "amount": {"value": f"{j['total']}.00", "currency": "RUB"},
+                "capture": True,
+                "confirmation": {"type": "redirect", "return_url": f"{PUBLIC_URL}/paid/{jid}"},
+                "description": f"Печать документа: {j['copies']} коп.",
+                "metadata": {"jid": jid},
+            })
+            j["payment_id"] = p["id"]; save_history()
+            return RedirectResponse(p["confirmation"]["confirmation_url"], status_code=303)
+        except Exception as e:
+            return page(f"<p>❌ Ошибка создания платежа: {e}</p><a href=/>Назад</a>")
     if PAYMENT_MODE == "test":
         j["state"] = "paid"
         save_history()
