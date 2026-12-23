@@ -1,0 +1,21 @@
+name: Enable YooKassa
+on: workflow_dispatch
+jobs:
+  enable:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Set Render env and redeploy
+        env:
+          RK: ${{ secrets.RENDER_API_KEY }}
+          SHOP: ${{ secrets.YOOKASSA_SHOP_ID }}
+          KEY: ${{ secrets.YOOKASSA_SECRET_KEY }}
+        run: |
+          if [ -z "$SHOP" ] || [ -z "$KEY" ]; then echo "Нет секретов YOOKASSA_SHOP_ID/YOOKASSA_SECRET_KEY"; exit 1; fi
+          for KV in "YOOKASSA_SHOP_ID:$SHOP" "YOOKASSA_SECRET_KEY:$KEY" "PAYMENT_MODE:yookassa"; do
+            K="${KV%%:*}"; V="${KV#*:}"
+            curl -s -X PUT "https://api.render.com/v1/services/srv-dcdg2ufb9u1s73bbdubg/env-vars/$K" \
+              -H "Authorization: Bearer $RK" -H "Content-Type: application/json" \
+              -d "{\"value\":\"$V\"}" -w " $K HTTP:%{http_code}\n" -o /dev/null
+          done
+          curl -s -X POST "https://api.render.com/v1/services/srv-dcdg2ufb9u1s73bbdubg/deploys" \
+            -H "Authorization: Bearer $RK" -H "Content-Type: application/json" -d '{}' | head -c 200
