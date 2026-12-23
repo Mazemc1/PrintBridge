@@ -198,6 +198,44 @@ def requisites():
                 "<p>ОГРНИП: <b>" + OGRNIP + "</b></p>"
                 "<p><a href=/>На главную</a></p></div>")
 
+@app.get("/paid/{jid}", response_class=HTMLResponse)
+def paid(jid: str):
+    j = JOBS.get(jid)
+    if not j: return page("<p>Заказ не найден.</p>")
+    if j["state"] in ("paid","printing","done"):
+        return page(f"<p>✅ Оплачено. Статус: <b>{STATUSES_RU.get(j['state'])}</b></p><p><a href=/status/{jid}>Статус печати</a></p>")
+    pid = j.get("payment_id")
+    if not pid: return page("<p>Платёж не найден.</p><a href=/>Назад</a>")
+    try:
+        p = _yk("GET", f"/payments/{pid}")
+    except Exception as e:
+        return page(f"<p>Не удалось проверить платёж: {e}</p><p><a href=/paid/{jid}>Обновить</a></p>")
+    if p.get("status")=="succeeded" and p.get("paid"):
+        j["state"]="paid"; save_history()
+        return page("<p>✅ Оплата получена! Документ отправлен на печать.</p><p><a href=/status/"+jid+">Статус печати</a></p>")
+    if p.get("status")=="canceled":
+        j["state"]="cancelled"; save_history()
+        return page("<p>❌ Платёж отменён.</p><a href=/>Новый заказ</a>")
+    return HTMLResponse("<html><head><meta charset=utf-8><meta http-equiv=refresh content=5></head><body style='font-family:system-ui;max-width:560px;margin:40px auto'><p>⏳ Ожидаем подтверждение оплаты... страница обновится сама.</p><p><a href=/paid/"+jid+">Обновить сейчас</a></p></body></html>")
+
+@app.post("/webhook/yookassa")
+async def yk_webhook(request: Request):
+    try:
+        d = await request.json()
+        pid = (d.get("object") or {}).get("id")
+        if pid:
+            p = _yk("GET", f"/payments/{pid}")
+            jid = (p.get("metadata") or {}).get("jid")
+            j = JOBS.get(jid)
+            if j and j["state"]=="awaiting_payment":
+                if p.get("status")=="succeeded" and p.get("paid"):
+                    j["state"]="paid"; save_history()
+                elif p.get("status")=="canceled":
+                    j["state"]="cancelled"; save_history()
+    except Exception as e:
+        print("yk webhook err:", e)
+    return {"ok": True}
+
 @app.get("/offer", response_class=HTMLResponse)
 def offer():
     return page("<h2>Публичная оферта на оказание услуг печати документов</h2><div class=card style='font-size:14px;line-height:1.5'>"
