@@ -88,12 +88,13 @@ def home():
         + pin_field +
         "<label>Документ (PDF, Word, Excel, фото)</label><input name=file type=file required>"
         "<label>Количество копий</label><input name=copies type=number value=1 min=1 max=20>"
+        "<label>Email для чека</label><input name=email type=email required placeholder=you@mail.ru>"
         "<button>Далее — расчёт стоимости</button></form></div>"
         "<p style=color:#666;font-size:14px>Оплачивая, вы принимаете условия <a href=/offer>оферты</a>. Вопросы: <a href=/contacts>контакты</a>.</p>")
 
 @app.post("/", response_class=HTMLResponse)
 @app.post("/upload", response_class=HTMLResponse)
-async def upload(pin: str = Form(""), copies: int = Form(1), file: UploadFile = File(...)):
+async def upload(pin: str = Form(""), copies: int = Form(1), email: str = Form(""), file: UploadFile = File(...)):
     if PIN and pin != PIN: return page("<p>❌ Неверный PIN.</p><a href=/>Назад</a>")
     jid = uuid.uuid4().hex[:10]
     src = DATA / f"{jid}_{file.filename}"
@@ -106,7 +107,7 @@ async def upload(pin: str = Form(""), copies: int = Form(1), file: UploadFile = 
     copies = max(1, min(20, copies))
     total = copies * PRICE_PER_COPY_RUB
     ct = secrets.token_hex(8)
-    JOBS[jid] = {"name":file.filename,"copies":copies,"pages":pages,"state":"awaiting_payment","ct":ct,"pdf":str(dst),"total":total,"created":time.time()}
+    JOBS[jid] = {"name":file.filename,"copies":copies,"pages":pages,"state":"awaiting_payment","ct":ct,"pdf":str(dst),"total":total,"created":time.time(),"email":email.strip()}
     save_history()
     return page(f"<div class=card><h3>Подтверждение</h3><p>Документ: <b>{file.filename}</b><br>Страниц: <b>{pages}</b> × копий: <b>{copies}</b> = <b>{pages*copies}</b> листов</p>"
         f"<p class=price>К оплате: {total} ₽</p>"
@@ -130,6 +131,17 @@ def pay(jid: str, ct: str = Form(...)):
                 "confirmation": {"type": "redirect", "return_url": f"{PUBLIC_URL}/paid/{jid}"},
                 "description": f"Печать документа: {j['copies']} коп.",
                 "metadata": {"jid": jid},
+                "receipt": {
+                    "customer": {"email": j.get("email") or "mz8787@yandex.ru"},
+                    "items": [{
+                        "description": "Услуга печати документа (копия)",
+                        "quantity": str(j["copies"]),
+                        "amount": {"value": f"{PRICE_PER_COPY_RUB}.00", "currency": "RUB"},
+                        "vat_code": 1,
+                        "payment_mode": "full_payment",
+                        "payment_subject": "service"
+                    }]
+                },
             })
             j["payment_id"] = p["id"]; save_history()
             return RedirectResponse(p["confirmation"]["confirmation_url"], status_code=303)
