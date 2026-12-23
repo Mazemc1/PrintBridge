@@ -1,4 +1,4 @@
-import os, uuid, shutil, subprocess, secrets, time, json, urllib.request, base64 as b64
+import os, uuid, shutil, subprocess, secrets, time, json, urllib.request, urllib.error, base64 as b64
 from pathlib import Path
 from fastapi import FastAPI, UploadFile, File, Form, Request, Header, HTTPException
 from fastapi.responses import HTMLResponse, FileResponse, RedirectResponse
@@ -133,6 +133,10 @@ def pay(jid: str, ct: str = Form(...)):
             })
             j["payment_id"] = p["id"]; save_history()
             return RedirectResponse(p["confirmation"]["confirmation_url"], status_code=303)
+        except urllib.error.HTTPError as e:
+            detail = e.read().decode(errors="replace")[:400]
+            print("YK 400 detail:", detail)
+            return page(f"<p>❌ Ошибка создания платежа: {detail}</p><a href=/>Назад</a>")
         except Exception as e:
             return page(f"<p>❌ Ошибка создания платежа: {e}</p><a href=/>Назад</a>")
     if PAYMENT_MODE == "test":
