@@ -188,8 +188,10 @@ def to_pdf(src: Path, dst: Path):
     if src.suffix.lower() in IMG:
         im=Image.open(src); im.convert("RGB").save(dst,"PDF"); return
     env=dict(os.environ, HOME="/tmp")
-    subprocess.run(["libreoffice","--headless","--convert-to","pdf","--outdir",str(dst.parent),str(src)],
-                   env=env, timeout=180, check=True, capture_output=True)
+    prof = f"/tmp/lo_{uuid.uuid4().hex[:8]}"
+    subprocess.run(["libreoffice", f"-env:UserInstallation=file://{prof}", "--headless","--convert-to","pdf","--outdir",str(dst.parent),str(src)],
+                   env=env, timeout=120, check=True, capture_output=True)
+    shutil.rmtree(prof, ignore_errors=True)
     made = dst.parent / (src.stem + ".pdf")
     if made.exists() and made!=dst: shutil.move(made, dst)
 
