@@ -1,0 +1,13 @@
+name: YooKassa payments list
+on: workflow_dispatch
+jobs:
+  list:
+    runs-on: ubuntu-latest
+    steps:
+      - name: List last payments
+        env:
+          SHOP: ${{ secrets.YOOKASSA_SHOP_ID }}
+          KEY: ${{ secrets.YOOKASSA_SECRET_KEY }}
+        run: |
+          curl -s -u "$SHOP:$KEY" "https://api.yookassa.ru/v3/payments?limit=5" -o /tmp/p.json
+          python3 -c "import json; d=json.load(open('/tmp/p.json')); [print(p['id'],'|',p['status'],'| paid:',p.get('paid'),'|',p['amount']['value'],'|',p.get('created_at'),'| meta:',p.get('metadata')) for p in d.get('items',[])]"
