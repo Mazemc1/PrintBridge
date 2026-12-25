@@ -1,6 +1,6 @@
 import os, uuid, shutil, subprocess, secrets, time, json, urllib.request, urllib.error, base64 as b64
 from pathlib import Path
-from fastapi import FastAPI, UploadFile, File, Form, Request, Header, HTTPException
+from fastapi import FastAPI, UploadFile, File, Form, Request, Header, HTTPException, Body
 from fastapi.responses import HTMLResponse, FileResponse, RedirectResponse
 from pypdf import PdfReader
 from PIL import Image
@@ -214,7 +214,7 @@ def home():
 
 @app.post("/", response_class=HTMLResponse)
 @app.post("/upload", response_class=HTMLResponse)
-async def upload(pin: str = Form(""), copies: int = Form(1), email: str = Form(""), file: UploadFile = File(...)):
+def upload(pin: str = Form(""), copies: int = Form(1), email: str = Form(""), file: UploadFile = File(...)):
     if PIN and pin != PIN: return page('<div class="card"><p class="bad">Неверный PIN.</p></div>')
     jid = uuid.uuid4().hex[:10]
     src = DATA / f"{jid}_{file.filename}"
@@ -454,11 +454,10 @@ def agent_file(jid: str, x_agent_token: str = Header(None)):
     return FileResponse(j["pdf"], filename=f"{jid}.pdf")
 
 @app.post("/agent/status/{jid}")
-async def agent_status(jid: str, request: Request, x_agent_token: str = Header(None)):
+def agent_status(jid: str, d: dict = Body(...), x_agent_token: str = Header(None)):
     _agent(x_agent_token)
     j=JOBS.get(jid)
     if not j: raise HTTPException(404)
-    d=await request.json()
     j["state"]=d.get("state","done"); j["msg"]=d.get("msg","")
     save_history()
     if j["state"]=="done":
@@ -471,9 +470,8 @@ async def agent_status(jid: str, request: Request, x_agent_token: str = Header(N
     return {"ok":True}
 
 @app.post("/webhook/yookassa")
-async def yk_webhook(request: Request):
+def yk_webhook(d: dict = Body(...)):
     try:
-        d = await request.json()
         ev = d.get("event",""); obj = d.get("object") or {}
         if ev.startswith("payment."):
             pid = obj.get("id")
