@@ -149,9 +149,6 @@ border-radius:999px;padding:6px 14px;background:#fff}
 .chip i{width:9px;height:9px;border-radius:50%;background:currentColor;display:block}
 .chip.live i{animation:pulse 1.1s ease-in-out infinite}
 @keyframes pulse{0%,100%{opacity:1;transform:scale(1)}50%{opacity:.35;transform:scale(.7)}}
-.steps{display:grid;grid-template-columns:repeat(3,1fr);gap:10px;margin:14px 0}
-.step{background:var(--surface);border:1px solid var(--line);border-radius:12px;padding:12px;font-size:13px;text-align:center}
-.step b{display:block;font-size:20px;margin-bottom:4px}
 .muted{color:var(--muted);font-size:14px}
 .rows{display:grid;gap:6px;font-size:15px}
 .rows div{display:flex;justify-content:space-between;gap:12px;border-bottom:1px dashed var(--line);padding:6px 0}
@@ -166,7 +163,7 @@ footer{margin-top:28px;border-top:1px solid var(--line);padding-top:14px;font-si
 footer a{color:var(--cyan)}
 a{color:var(--cyan)}
 .ok{color:var(--green);font-weight:700}.bad{color:var(--red);font-weight:700}.warn{color:var(--yellow);font-weight:700}
-@media (max-width:520px){.steps{grid-template-columns:1fr}.pricechip{display:none}h2{font-size:21px}}
+@media (max-width:520px){.pricechip{display:none}h2{font-size:21px}}
 @media (prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}}
 """
 BACK = '<a class="back" href="/" onclick="if(history.length>1){history.back();return false;}">← Назад</a>'
@@ -204,9 +201,8 @@ def home():
     pin_field = '<label>PIN-код</label><input name="pin" type="password" required>' if PIN else ""
     return page(f"""
 <h2>Печать документов за минуту</h2>
-<p class="muted">Загрузите файл, оплатите картой или через СБП — документ сразу выйдет на принтере в офисе. Заберите готовую распечатку.</p>
-<div class="steps"><div class="step"><b>1</b>Загрузите файл</div><div class="step"><b>2</b>Оплатите {PRICE_PER_COPY_RUB} ₽ × копии</div><div class="step"><b>3</b>Заберите у принтера</div></div>
-<div class="card"><form method="post" action="/upload" enctype="multipart/form-data">
+<div class="card"><p class="price">{PRICE_PER_COPY_RUB} ₽ <span class="muted" style="font-size:14px;font-weight:600">за одну копию документа</span></p>
+<form method="post" action="/upload" enctype="multipart/form-data">
 {pin_field}
 <label>Документ (PDF, Word, Excel, фото)</label><input name="file" type="file" required>
 <label>Количество копий</label><input name="copies" type="number" value="1" min="1" max="20">
