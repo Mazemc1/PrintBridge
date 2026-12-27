@@ -10,7 +10,9 @@ ADMIN_EMAIL = os.getenv("ADMIN_EMAIL", "mz8787@yandex.ru")
 ADMIN_PASSWORD = os.getenv("ADMIN_PASSWORD", "")
 AGENT_TOKEN = os.getenv("AGENT_TOKEN", "")
 PIN = os.getenv("UPLOAD_PIN", "")
-PRICE_PER_COPY_RUB = int(os.getenv("PRICE_PER_COPY_RUB", "15"))
+PRICE_PER_SHEET_RUB = int(os.getenv("PRICE_PER_SHEET_RUB", os.getenv("PRICE_PER_COPY_RUB", "15")))
+PRICE_PER_COPY_RUB = PRICE_PER_SHEET_RUB  # совместимость со старым именем переменной
+MAX_SHEETS = int(os.getenv("MAX_SHEETS", "200"))
 PAYMENT_MODE = os.getenv("PAYMENT_MODE", "test")
 OFFICE_ADDRESS = os.getenv("OFFICE_ADDRESS", "Московская область, г. Люберцы (адрес офиса)")
 YOOKASSA_SHOP_ID = os.getenv("YOOKASSA_SHOP_ID", "")
@@ -77,9 +79,9 @@ def refund_job(j):
             "receipt": {
                 "customer": {"email": j.get("email") or ADMIN_EMAIL},
                 "items": [{
-                    "description": "Возврат: услуга печати документа (копия)",
-                    "quantity": str(j["copies"]),
-                    "amount": {"value": f"{PRICE_PER_COPY_RUB}.00", "currency": "RUB"},
+                    "description": "Возврат: услуга печати документа (лист A4)",
+                    "quantity": str(j.get("sheets", max(1,j.get("pages",1))*j["copies"])),
+                    "amount": {"value": f"{PRICE_PER_SHEET_RUB}.00", "currency": "RUB"},
                     "vat_code": 1,
                     "payment_mode": "full_payment",
                     "payment_subject": "service"
@@ -174,7 +176,7 @@ def page(body, refresh=None, title="PrintBridge — печать докумен�
     return HTMLResponse(f"""<!doctype html><html lang="ru"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">{meta}<title>{title}</title>
 <style>{CSS}</style></head><body>
-<header>{BACK}{LOGO}<span class="pricechip">{PRICE_PER_COPY_RUB} ₽ / копия</span></header>
+<header>{BACK}{LOGO}<span class="pricechip">{PRICE_PER_SHEET_RUB} ₽ / лист</span></header>
 <div class="wrap">{body}
 <footer><a href="/offer">Оферта</a> · <a href="/contacts">Контакты и реквизиты</a><br>
 ИП Земцов Михаил Андреевич · ИНН 344347171324 · ОГРНИП 323508100340794</footer></div></body></html>""")
@@ -201,11 +203,12 @@ def home():
     pin_field = '<label>PIN-код</label><input name="pin" type="password" required>' if PIN else ""
     return page(f"""
 <h2>Печать документов за минуту</h2>
-<div class="card"><p class="price">{PRICE_PER_COPY_RUB} ₽ <span class="muted" style="font-size:14px;font-weight:600">за одну копию документа</span></p>
+<div class="card"><p class="price">{PRICE_PER_COPY_RUB} ₽ <span class="muted" style="font-size:14px;font-weight:600">за один лист А4</span></p>
 <form method="post" action="/upload" enctype="multipart/form-data">
 {pin_field}
 <label>Документ (PDF, Word, Excel, фото)</label><input name="file" type="file" required>
 <label>Количество копий</label><input name="copies" type="number" value="1" min="1" max="20">
+<p class="muted" style="font-size:12px;margin:6px 0 0">Стоимость = {PRICE_PER_SHEET_RUB} ₽ × страницы в документе × копии. Точную сумму покажем перед оплатой.</p>
 <label>Email для чека</label><input name="email" type="email" required placeholder="you@mail.ru">
 <button class="btn btn-pay">Далее — расчёт стоимости</button></form></div>
 <p class="muted">Не напечаталось из-за сбоя? Деньги вернутся автоматически. Условия — в <a href="/offer">оферте</a>.</p>""")
@@ -223,9 +226,15 @@ def upload(pin: str = Form(""), copies: int = Form(1), email: str = Form(""), fi
     except Exception as e:
         return page(f'<div class="card"><p class="bad">Не удалось обработать файл: {e}</p><p class="muted">Попробуйте PDF или фото.</p></div>')
     copies = max(1, min(20, copies))
-    total = copies * PRICE_PER_COPY_RUB
+    pages = max(1, pages)                 # если счётчик страниц не сработал — считаем минимум 1 лист
+    sheets = pages * copies               # реальное количество листов А4 к печати
+    if sheets > MAX_SHEETS:
+        return page(f'<div class="card"><p class="bad">Слишком большой заказ: {sheets} листов.</p>'
+                    f'<p class="muted">Максимум {MAX_SHEETS} листов за один заказ. Уменьшите число копий или разделите файл на части.</p>'
+                    f'<p><a href="/">← Вернуться к загрузке</a></p></div>')
+    total = sheets * PRICE_PER_SHEET_RUB
     ct = secrets.token_hex(8)
-    JOBS[jid] = {"name":file.filename,"copies":copies,"pages":pages,"state":"awaiting_payment","ct":ct,
+    JOBS[jid] = {"name":file.filename,"copies":copies,"pages":pages,"sheets":sheets,"state":"awaiting_payment","ct":ct,
                  "pdf":str(dst),"total":total,"created":time.time(),"email":email.strip()}
     save_history()
     return page(f"""
@@ -234,7 +243,8 @@ def upload(pin: str = Form(""), copies: int = Form(1), email: str = Form(""), fi
 <div><span>Документ</span><b>{file.filename}</b></div>
 <div><span>Страниц в документе</span><b>{pages}</b></div>
 <div><span>Копий</span><b>{copies}</b></div>
-<div><span>Листов всего</span><b>{pages*copies}</b></div>
+<div><span>Листов всего</span><b>{sheets}</b></div>
+<div><span>Расчёт</span><b>{PRICE_PER_SHEET_RUB} ₽ × {sheets} лист.</b></div>
 </div>
 <p class="price">К оплате: {total} ₽</p>
 <form method="post" action="/pay/{jid}"><input type="hidden" name="ct" value="{ct}">
@@ -255,14 +265,14 @@ def pay(jid: str, ct: str = Form(...), method: str = Form("card")):
                 "amount": {"value": f"{j['total']}.00", "currency": "RUB"},
                 "capture": True,
                 "confirmation": {"type": "redirect", "return_url": f"{PUBLIC_URL}/paid/{jid}"},
-                "description": f"Печать документа: {j['copies']} коп.",
+                "description": f"Печать документа: {j.get('sheets', max(1,j.get('pages',1))*j['copies'])} лист., {j['copies']} коп.",
                 "metadata": {"jid": jid},
                 "receipt": {
                     "customer": {"email": j.get("email") or ADMIN_EMAIL},
                     "items": [{
-                        "description": "Услуга печати документа (копия)",
-                        "quantity": str(j["copies"]),
-                        "amount": {"value": f"{PRICE_PER_COPY_RUB}.00", "currency": "RUB"},
+                        "description": "Услуга печати документа (лист A4)",
+                        "quantity": str(j.get("sheets", max(1,j.get("pages",1))*j["copies"])),
+                        "amount": {"value": f"{PRICE_PER_SHEET_RUB}.00", "currency": "RUB"},
                         "vat_code": 1, "payment_mode": "full_payment", "payment_subject": "service"
                     }]
                 },
@@ -350,19 +360,19 @@ def status(jid: str):
 
 @app.get("/offer", response_class=HTMLResponse)
 def offer():
-    return page("""
+    return page(f"""
 <h2>Публичная оферта на оказание услуг печати документов</h2>
 <div class="card" style="font-size:14px">
 <p><b>1. Исполнитель:</b> ИП Земцов Михаил Андреевич, ИНН 344347171324, ОГРНИП 323508100340794 (зарегистрирован 27.06.2023, МИФНС №23 по Московской области). Контакты: <a href="/contacts">страница контактов</a>.</p>
 <p><b>2. Предмет.</b> Услуга печати документов Заказчика на лазерном принтере (монохромная печать, A4). Заказчик загружает файл (PDF, Word, Excel, изображение) через сайт, указывает количество копий и оплачивает заказ банковской картой или через СБП.</p>
-<p><b>3. Цена.</b> Фиксированная: 15 (пятнадцать) рублей за одну копию документа. Итоговая стоимость = 15 ₽ × количество копий, отображается до оплаты. Дополнительных комиссий нет.</p>
+<p><b>3. Цена.</b> {PRICE_PER_SHEET_RUB} рублей за один напечатанный лист формата А4 (монохромная печать). Итоговая стоимость = {PRICE_PER_SHEET_RUB} ₽ × количество страниц в документе × количество копий и отображается до оплаты. Максимум {MAX_SHEETS} листов на один заказ. Дополнительных комиссий нет.</p>
 <p><b>4. Оплата.</b> Онлайн банковской картой или через СБП через платёжный сервис ЮKassa. Заказ принимается после подтверждения оплаты.</p>
 <p><b>5. Исполнение и получение.</b> После подтверждения оплаты документ автоматически печатается на принтере в офисе Исполнителя. Заказчик забирает распечатку у принтера (самовывоз). Срок — непосредственно после оплаты, при технической исправности оборудования — не позднее 1 рабочего дня.</p>
 <p><b>6. Возврат при неоказании услуги.</b> Если печать не выполнена по технической причине (ошибка принтера, сбой оборудования), Исполнитель <b>автоматически возвращает 100% оплаченной суммы</b> на ту же карту/счёт в течение нескольких минут после фиксации ошибки; при отказе автоматического возврата — вручную в течение 3 рабочих дней по заявлению на email из раздела контактов. Если печать выполнена, услуга считается оказанной надлежащим образом.</p>
 <p><b>7. Файлы и данные.</b> Загруженные файлы используются исключительно для печати и удаляются с сервера после исполнения заказа, третьим лицам не передаются.</p>
 <p><b>8. Ответственность.</b> Заказчик гарантирует права на печать загружаемых материалов и законность их содержания. Исполнитель вправе отказать в печати материалов, нарушающих закон, с полным возвратом оплаты.</p>
 <p><b>9. Акцепт.</b> Нажатие кнопки оплаты означает полное принятие условий настоящей оферты (ст. 438 ГК РФ).</p>
-<p>Редакция от 23.12.2026.</p></div>""")
+<p>Редакция от 26.12.2026.</p></div>""")
 
 @app.get("/contacts", response_class=HTMLResponse)
 def contacts():
@@ -376,7 +386,7 @@ def contacts():
 <div><span>Адрес офиса</span><b>{OFFICE_ADDRESS}</b></div>
 <div><span>Email</span><b>mz8787@yandex.ru</b></div>
 </div>
-<p class="muted" style="margin-top:12px">Услуга: печать документов, {PRICE_PER_COPY_RUB} ₽ за копию. Получение — самовывоз у принтера в офисе сразу после оплаты.</p>
+<p class="muted" style="margin-top:12px">Услуга: печать документов, {PRICE_PER_SHEET_RUB} ₽ за лист А4. Получение — самовывоз у принтера в офисе сразу после оплаты.</p>
 <p><a href="/offer">Публичная оферта</a></p></div>""")
 
 @app.get("/admin", response_class=HTMLResponse)
@@ -439,7 +449,7 @@ def _agent(x_agent_token: str = Header(None)):
 @app.get("/agent/jobs")
 def agent_jobs(x_agent_token: str = Header(None)):
     _agent(x_agent_token)
-    return [{"id":k,"copies":v["copies"],"pages":v["pages"],"name":v["name"],"total":v["total"]}
+    return [{"id":k,"copies":v["copies"],"pages":v["pages"],"sheets":v.get("sheets", max(1,v.get("pages",1))*v["copies"]),"name":v["name"],"total":v["total"]}
             for k,v in JOBS.items() if v["state"]=="paid"]
 
 @app.get("/agent/file/{jid}")
