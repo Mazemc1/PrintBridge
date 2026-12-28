@@ -2,6 +2,7 @@ import os, uuid, shutil, subprocess, secrets, time, json, urllib.request, urllib
 from pathlib import Path
 from fastapi import FastAPI, UploadFile, File, Form, Request, Header, HTTPException, Body
 from fastapi.responses import HTMLResponse, FileResponse, RedirectResponse
+from urllib.parse import quote
 from pypdf import PdfReader
 from PIL import Image
 
@@ -168,7 +169,7 @@ a{color:var(--cyan)}
 @media (max-width:520px){.pricechip{display:none}h2{font-size:21px}}
 @media (prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}}
 """
-BACK = '<a class="back" href="/" onclick="if(history.length>1){history.back();return false;}">← Назад</a>'
+BACK = '<a class="back" href="/">← Назад</a>'
 LOGO = '<span class="logo"><span class="dots"><i></i><i></i><i></i><i></i></span>PrintBridge</span>'
 
 def esc(s):
@@ -179,15 +180,16 @@ def back_link(href=None):
         return f'<a class="back" href="{href}">← Назад</a>'
     return BACK
 
-def page(body, refresh=None, title="PrintBridge — печать документов", back=True, back_href=None):
+def page(body, refresh=None, title="PrintBridge — печать документов", back=True, back_href=None, ret=None):
     meta = f'<meta http-equiv="refresh" content="{refresh}">' if refresh else ""
     back_html = back_link(back_href) if back else ""
+    q = f"?ret={quote(ret, safe='/?=&')}" if ret else ""
     return HTMLResponse(f"""<!doctype html><html lang="ru"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">{meta}<title>{title}</title>
 <style>{CSS}</style></head><body>
 <header>{back_html}{LOGO}<span class="pricechip">{PRICE_PER_SHEET_RUB} ₽ / лист</span></header>
 <div class="wrap">{body}
-<footer><a href="/offer">Оферта</a> · <a href="/contacts">Контакты и реквизиты</a><br>
+<footer><a href="/offer{q}">Оферта</a> · <a href="/contacts{q}">Контакты и реквизиты</a><br>
 ИП Земцов Михаил Андреевич · ИНН 344347171324 · ОГРНИП 323508100340794</footer></div></body></html>""")
 
 def to_pdf(src: Path, dst: Path):
@@ -261,10 +263,22 @@ def confirm(jid: str, ct: str = ""):
         return page('<div class="card"><p class="bad">Заказ не найден или ссылка устарела.</p>'
                     '<p class="muted">Деньги не списаны. Загрузите документ заново.</p>'
                     '<p><a href="/">← К загрузке</a></p></div>', back_href="/")
-    if j["state"] != "awaiting_payment":
-        return RedirectResponse(f"/status/{jid}", status_code=303)
     pages, copies, total = j["pages"], j["copies"], j["total"]
     sheets = j.get("sheets", pages * copies)
+    st = j["state"]
+    ret = quote(f"/confirm/{jid}?ct={ct}", safe="/?=&")
+    if st == "awaiting_payment":
+        actions = (f'<form method="post" action="/pay/{jid}"><input type="hidden" name="ct" value="{ct}">'
+                   '<button class="btn btn-pay" name="method" value="card">💳 Оплатить картой</button>'
+                   '<button class="btn btn-sbp" name="method" value="sbp">📱 Оплатить через СБП</button></form>'
+                   f'<form method="post" action="/cancel/{jid}"><input type="hidden" name="ct" value="{ct}">'
+                   '<button class="btn btn-ghost">Отмена</button></form>')
+        hint = '<p class="muted" style="font-size:12px">«Назад» вернёт к загрузке: копии и email сохранятся, файл нужно выбрать заново.</p>'
+    else:
+        ru = STATUSES_RU.get(st, st); col = STATUS_COLOR.get(st, "var(--ink)")
+        actions = (f'<p class="chip" style="color:{col}"><i></i>{ru}</p>'
+                   f'<a href="/status/{jid}"><button class="btn btn-pay">Открыть статус заказа</button></a>')
+        hint = '<p class="muted" style="font-size:12px">Заказ уже оформлен. «Назад» вернёт к загрузке нового документа.</p>'
     return page(f"""
 <h2>Подтверждение заказа</h2>
 <div class="card"><div class="rows">
@@ -275,13 +289,9 @@ def confirm(jid: str, ct: str = ""):
 <div><span>Расчёт</span><b>{PRICE_PER_SHEET_RUB} ₽ × {sheets} лист.</b></div>
 </div>
 <p class="price">К оплате: {total} ₽</p>
-<form method="post" action="/pay/{jid}"><input type="hidden" name="ct" value="{ct}">
-<button class="btn btn-pay" name="method" value="card">💳 Оплатить картой</button>
-<button class="btn btn-sbp" name="method" value="sbp">📱 Оплатить через СБП</button></form>
-<form method="post" action="/cancel/{jid}"><input type="hidden" name="ct" value="{ct}">
-<button class="btn btn-ghost">Отмена</button></form>
-<p class="muted">Оплата принимается условиями <a href="/offer">оферты</a>. Чек придёт на {esc(j.get('email') or 'ваш email')}.</p>
-<p class="muted" style="font-size:12px">«Назад» вернёт к загрузке: копии и email сохранятся, файл нужно выбрать заново.</p></div>""", back_href="/")
+{actions}
+<p class="muted">Оплата принимается условиями <a href="/offer?ret={ret}">оферты</a>. Чек придёт на {esc(j.get('email') or 'ваш email')}.</p>
+{hint}</div>""", back_href="/", ret=f"/confirm/{jid}?ct={ct}")
 
 @app.post("/pay/{jid}", response_class=HTMLResponse)
 def pay(jid: str, ct: str = Form(...), method: str = Form("card")):
@@ -354,14 +364,14 @@ def paid(jid: str):
     try:
         p = _yk("GET", f"/payments/{pid}")
     except Exception as e:
-        return page(f'<div class="card"><p class="warn">Проверяем платёж… ({e})</p></div>', refresh=5)
+        return page(f'<div class="card"><p class="warn">Проверяем платёж… ({esc(e)})</p></div>', refresh=5, back_href=f"/confirm/{jid}?ct={j['ct']}")
     if p.get("status")=="succeeded" and p.get("paid"):
         j["state"]="paid"; save_history()
         return RedirectResponse(f"/status/{jid}", status_code=303)
     if p.get("status")=="canceled":
         j["state"]="cancelled"; save_history()
         return page('<div class="card"><p class="bad">Платёж отменён.</p><a href="/">Новый заказ</a></div>')
-    return page('<div class="card"><p class="chip live" style="color:var(--yellow)"><i></i>Ожидаем подтверждение оплаты…</p><p class="muted">Страница обновится сама. Не закрывайте её.</p></div>', refresh=5, back_href="/")
+    return page('<div class="card"><p class="chip live" style="color:var(--yellow)"><i></i>Ожидаем подтверждение оплаты…</p><p class="muted">Страница обновится сама. Не закрывайте её.</p></div>', refresh=5, back_href=f"/confirm/{jid}?ct={j['ct']}")
 
 @app.get("/status/{jid}", response_class=HTMLResponse)
 def status(jid: str):
@@ -385,10 +395,11 @@ def status(jid: str):
 <div><span>Документ</span><b>{esc(j['name'])}</b></div>
 <div><span>Страниц × копий</span><b>{j['pages']} × {j['copies']} = {j['pages']*j['copies']} листов</b></div>
 <div><span>Сумма</span><b>{j['total']} ₽</b></div>
-</div>{extra}</div>""", refresh=refresh, back_href="/")
+</div>{extra}</div>""", refresh=refresh, back_href=f"/confirm/{jid}?ct={j['ct']}", ret=f"/status/{jid}")
 
 @app.get("/offer", response_class=HTMLResponse)
-def offer():
+def offer(ret: str = ""):
+    b = ret if ret.startswith("/") and not ret.startswith("//") else "/"
     return page(f"""
 <h2>Публичная оферта на оказание услуг печати документов</h2>
 <div class="card" style="font-size:14px">
@@ -401,10 +412,11 @@ def offer():
 <p><b>7. Файлы и данные.</b> Загруженные файлы используются исключительно для печати и удаляются с сервера после исполнения заказа, третьим лицам не передаются.</p>
 <p><b>8. Ответственность.</b> Заказчик гарантирует права на печать загружаемых материалов и законность их содержания. Исполнитель вправе отказать в печати материалов, нарушающих закон, с полным возвратом оплаты.</p>
 <p><b>9. Акцепт.</b> Нажатие кнопки оплаты означает полное принятие условий настоящей оферты (ст. 438 ГК РФ).</p>
-<p>Редакция от 26.12.2026.</p></div>""")
+<p>Редакция от 26.12.2026.</p></div>""", back_href=b)
 
 @app.get("/contacts", response_class=HTMLResponse)
-def contacts():
+def contacts(ret: str = ""):
+    b = ret if ret.startswith("/") and not ret.startswith("//") else "/"
     return page(f"""
 <h2>Контакты и реквизиты</h2>
 <div class="card"><div class="rows">
@@ -416,7 +428,7 @@ def contacts():
 <div><span>Email</span><b>mz8787@yandex.ru</b></div>
 </div>
 <p class="muted" style="margin-top:12px">Услуга: печать документов, {PRICE_PER_SHEET_RUB} ₽ за лист А4. Получение — самовывоз у принтера в офисе сразу после оплаты.</p>
-<p><a href="/offer">Публичная оферта</a></p></div>""")
+<p><a href="/offer">Публичная оферта</a></p></div>""", back_href=b)
 
 @app.get("/admin", response_class=HTMLResponse)
 def admin_login():
