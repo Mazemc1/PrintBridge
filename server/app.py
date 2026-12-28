@@ -171,12 +171,21 @@ a{color:var(--cyan)}
 BACK = '<a class="back" href="/" onclick="if(history.length>1){history.back();return false;}">← Назад</a>'
 LOGO = '<span class="logo"><span class="dots"><i></i><i></i><i></i><i></i></span>PrintBridge</span>'
 
-def page(body, refresh=None, title="PrintBridge — печать документов"):
+def esc(s):
+    return str(s).replace("&","&amp;").replace("<","&lt;").replace(">","&gt;").replace('"',"&quot;")
+
+def back_link(href=None):
+    if href:
+        return f'<a class="back" href="{href}">← Назад</a>'
+    return BACK
+
+def page(body, refresh=None, title="PrintBridge — печать документов", back=True, back_href=None):
     meta = f'<meta http-equiv="refresh" content="{refresh}">' if refresh else ""
+    back_html = back_link(back_href) if back else ""
     return HTMLResponse(f"""<!doctype html><html lang="ru"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">{meta}<title>{title}</title>
 <style>{CSS}</style></head><body>
-<header>{BACK}{LOGO}<span class="pricechip">{PRICE_PER_SHEET_RUB} ₽ / лист</span></header>
+<header>{back_html}{LOGO}<span class="pricechip">{PRICE_PER_SHEET_RUB} ₽ / лист</span></header>
 <div class="wrap">{body}
 <footer><a href="/offer">Оферта</a> · <a href="/contacts">Контакты и реквизиты</a><br>
 ИП Земцов Михаил Андреевич · ИНН 344347171324 · ОГРНИП 323508100340794</footer></div></body></html>""")
@@ -199,19 +208,22 @@ def count_pages(p):
     except Exception: return 0
 
 @app.get("/", response_class=HTMLResponse)
-def home():
+def home(request: Request):
     pin_field = '<label>PIN-код</label><input name="pin" type="password" required>' if PIN else ""
+    c = request.cookies.get("pb_copies", "1")
+    copies_val = c if c.isdigit() and 1 <= int(c) <= 20 else "1"
+    email_val = esc(request.cookies.get("pb_email", ""))
     return page(f"""
 <h2>Печать документов за минуту</h2>
 <div class="card"><p class="price">{PRICE_PER_COPY_RUB} ₽ <span class="muted" style="font-size:14px;font-weight:600">за один лист А4</span></p>
 <form method="post" action="/upload" enctype="multipart/form-data">
 {pin_field}
 <label>Документ (PDF, Word, Excel, фото)</label><input name="file" type="file" required>
-<label>Количество копий</label><input name="copies" type="number" value="1" min="1" max="20">
+<label>Количество копий</label><input name="copies" type="number" value="{copies_val}" min="1" max="20">
 <p class="muted" style="font-size:12px;margin:6px 0 0">Стоимость = {PRICE_PER_SHEET_RUB} ₽ × страницы в документе × копии. Точную сумму покажем перед оплатой.</p>
-<label>Email для чека</label><input name="email" type="email" required placeholder="you@mail.ru">
+<label>Email для чека</label><input name="email" type="email" required placeholder="you@mail.ru" value="{email_val}">
 <button class="btn btn-pay">Далее — расчёт стоимости</button></form></div>
-<p class="muted">Не напечаталось из-за сбоя? Деньги вернутся автоматически. Условия — в <a href="/offer">оферте</a>.</p>""")
+<p class="muted">Не напечаталось из-за сбоя? Деньги вернутся автоматически. Условия — в <a href="/offer">оферте</a>.</p>""", back=False)
 
 @app.post("/", response_class=HTMLResponse)
 @app.post("/upload", response_class=HTMLResponse)
@@ -237,10 +249,26 @@ def upload(pin: str = Form(""), copies: int = Form(1), email: str = Form(""), fi
     JOBS[jid] = {"name":file.filename,"copies":copies,"pages":pages,"sheets":sheets,"state":"awaiting_payment","ct":ct,
                  "pdf":str(dst),"total":total,"created":time.time(),"email":email.strip()}
     save_history()
+    resp = RedirectResponse(f"/confirm/{jid}?ct={ct}", status_code=303)
+    resp.set_cookie("pb_copies", str(copies), max_age=2592000, samesite="lax")
+    resp.set_cookie("pb_email", email.strip(), max_age=2592000, samesite="lax")
+    return resp
+
+@app.get("/confirm/{jid}", response_class=HTMLResponse)
+def confirm(jid: str, ct: str = ""):
+    j = JOBS.get(jid)
+    if not j or j["ct"] != ct:
+        return page('<div class="card"><p class="bad">Заказ не найден или ссылка устарела.</p>'
+                    '<p class="muted">Деньги не списаны. Загрузите документ заново.</p>'
+                    '<p><a href="/">← К загрузке</a></p></div>', back_href="/")
+    if j["state"] != "awaiting_payment":
+        return RedirectResponse(f"/status/{jid}", status_code=303)
+    pages, copies, total = j["pages"], j["copies"], j["total"]
+    sheets = j.get("sheets", pages * copies)
     return page(f"""
 <h2>Подтверждение заказа</h2>
 <div class="card"><div class="rows">
-<div><span>Документ</span><b>{file.filename}</b></div>
+<div><span>Документ</span><b>{esc(j['name'])}</b></div>
 <div><span>Страниц в документе</span><b>{pages}</b></div>
 <div><span>Копий</span><b>{copies}</b></div>
 <div><span>Листов всего</span><b>{sheets}</b></div>
@@ -252,7 +280,8 @@ def upload(pin: str = Form(""), copies: int = Form(1), email: str = Form(""), fi
 <button class="btn btn-sbp" name="method" value="sbp">📱 Оплатить через СБП</button></form>
 <form method="post" action="/cancel/{jid}"><input type="hidden" name="ct" value="{ct}">
 <button class="btn btn-ghost">Отмена</button></form>
-<p class="muted">Оплата принимается условиями <a href="/offer">оферты</a>. Чек придёт на {email.strip() or 'ваш email'}.</p></div>""")
+<p class="muted">Оплата принимается условиями <a href="/offer">оферты</a>. Чек придёт на {esc(j.get('email') or 'ваш email')}.</p>
+<p class="muted" style="font-size:12px">«Назад» вернёт к загрузке: копии и email сохранятся, файл нужно выбрать заново.</p></div>""", back_href="/")
 
 @app.post("/pay/{jid}", response_class=HTMLResponse)
 def pay(jid: str, ct: str = Form(...), method: str = Form("card")):
@@ -312,7 +341,7 @@ def cancel(jid: str, ct: str = Form(...)):
     j = JOBS.get(jid)
     if not j or j["ct"]!=ct: return page('<div class="card"><p class="bad">Задание не найдено.</p></div>')
     j["state"] = "cancelled"; save_history()
-    return page('<div class="card"><p>Заказ отменён.</p><a href="/">Новый документ</a></div>')
+    return page('<div class="card"><p>Заказ отменён.</p><a href="/">Новый документ</a></div>', back_href="/")
 
 @app.get("/paid/{jid}", response_class=HTMLResponse)
 def paid(jid: str):
@@ -332,7 +361,7 @@ def paid(jid: str):
     if p.get("status")=="canceled":
         j["state"]="cancelled"; save_history()
         return page('<div class="card"><p class="bad">Платёж отменён.</p><a href="/">Новый заказ</a></div>')
-    return page('<div class="card"><p class="chip live" style="color:var(--yellow)"><i></i>Ожидаем подтверждение оплаты…</p><p class="muted">Страница обновится сама. Не закрывайте её.</p></div>', refresh=5)
+    return page('<div class="card"><p class="chip live" style="color:var(--yellow)"><i></i>Ожидаем подтверждение оплаты…</p><p class="muted">Страница обновится сама. Не закрывайте её.</p></div>', refresh=5, back_href="/")
 
 @app.get("/status/{jid}", response_class=HTMLResponse)
 def status(jid: str):
@@ -353,10 +382,10 @@ def status(jid: str):
 <h2>Статус заказа</h2>
 <div class="card"><p class="chip{live}" style="color:{col}"><i></i>{ru}</p>
 <div class="rows" style="margin-top:12px">
-<div><span>Документ</span><b>{j['name']}</b></div>
+<div><span>Документ</span><b>{esc(j['name'])}</b></div>
 <div><span>Страниц × копий</span><b>{j['pages']} × {j['copies']} = {j['pages']*j['copies']} листов</b></div>
 <div><span>Сумма</span><b>{j['total']} ₽</b></div>
-</div>{extra}</div>""", refresh=refresh)
+</div>{extra}</div>""", refresh=refresh, back_href="/")
 
 @app.get("/offer", response_class=HTMLResponse)
 def offer():
