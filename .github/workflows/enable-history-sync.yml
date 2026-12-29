@@ -1,0 +1,16 @@
+name: Enable history sync
+on: workflow_dispatch
+jobs:
+  enable:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Set GH_SYNC_TOKEN on Render and redeploy
+        env:
+          RK: ${{ secrets.RENDER_API_KEY }}
+          GT: ${{ secrets.GH_SYNC_TOKEN }}
+        run: |
+          curl -s -X PUT "https://api.render.com/v1/services/srv-dcdg2ufb9u1s73bbdubg/env-vars/GH_SYNC_TOKEN" \
+            -H "Authorization: Bearer $RK" -H "Content-Type: application/json" \
+            -d "{\"value\":\"$GT\"}" -w "HTTP:%{http_code}\n" -o /dev/null
+          curl -s -X POST "https://api.render.com/v1/services/srv-dcdg2ufb9u1s73bbdubg/deploys" \
+            -H "Authorization: Bearer $RK" -H "Content-Type: application/json" -d '{}' | head -c 150
