@@ -133,6 +133,8 @@ def reconcile_yookassa():
     cutoff = time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime(time.time() - 48*3600))
     for p in r.get("items", []):
         if (p.get("created_at") or "") < cutoff or not p.get("paid"): continue
+        ra = (p.get("refunded_amount") or {}).get("value")
+        if ra and float(ra) >= float(p["amount"]["value"]): continue   # уже возвращено — не шумим
         jid = (p.get("metadata") or {}).get("jid")
         if not jid: continue
         j = JOBS.get(jid)
