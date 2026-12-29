@@ -1,4 +1,5 @@
 import os, uuid, shutil, subprocess, secrets, time, json, urllib.request, urllib.error, base64 as b64
+import threading
 from pathlib import Path
 from fastapi import FastAPI, UploadFile, File, Form, Request, Header, HTTPException, Body
 from fastapi.responses import HTMLResponse, FileResponse, RedirectResponse
@@ -14,6 +15,12 @@ PIN = os.getenv("UPLOAD_PIN", "")
 PRICE_PER_SHEET_RUB = int(os.getenv("PRICE_PER_SHEET_RUB", os.getenv("PRICE_PER_COPY_RUB", "15")))
 PRICE_PER_COPY_RUB = PRICE_PER_SHEET_RUB  # совместимость со старым именем переменной
 MAX_SHEETS = int(os.getenv("MAX_SHEETS", "200"))
+TG_TOKEN = os.getenv("TELEGRAM_BOT_TOKEN", "")
+TG_CHAT = os.getenv("TELEGRAM_CHAT_ID", "")
+ALERT_AFTER_MIN = int(os.getenv("ALERT_AFTER_MIN", "3"))
+WATCH_EVERY_SEC = int(os.getenv("WATCH_EVERY_SEC", "60"))
+AGENT_LAST_SEEN = 0.0
+LOST_NOTIFIED = set()
 PAYMENT_MODE = os.getenv("PAYMENT_MODE", "test")
 OFFICE_ADDRESS = os.getenv("OFFICE_ADDRESS", "Московская область, г. Люберцы (адрес офиса)")
 YOOKASSA_SHOP_ID = os.getenv("YOOKASSA_SHOP_ID", "")
@@ -96,6 +103,65 @@ def refund_job(j):
     except Exception as e:
         j["state"] = "refund_failed"; j["refund_msg"] = str(e)[:300]
     save_history()
+    if j["state"] in ("refunded", "refunding"):
+        notify(f"↩️ Возврат отправлен: {j['total']} ₽\n{j.get('name','')}")
+    else:
+        notify(f"🛑 АВТОВОЗВРАТ НЕ ПРОШЁЛ\n{j['total']} ₽\n{j.get('refund_msg','')[:200]}")
+
+def notify(text):
+    """Уведомление владельцу в Telegram. Без токена просто пишется в лог."""
+    print("NOTIFY:", text.replace("\n", " | "), flush=True)
+    if not (TG_TOKEN and TG_CHAT): return
+    try:
+        req = urllib.request.Request(f"https://api.telegram.org/bot{TG_TOKEN}/sendMessage",
+            data=json.dumps({"chat_id": TG_CHAT, "text": text, "disable_web_page_preview": True}).encode(),
+            headers={"Content-Type": "application/json"}, method="POST")
+        urllib.request.urlopen(req, timeout=10).read()
+    except Exception as e:
+        print("notify err:", e, flush=True)
+
+def _sheets(j):
+    return j.get("sheets", max(1, j.get("pages", 1)) * j.get("copies", 1))
+
+def reconcile_yookassa():
+    """Вебхук может не дойти (Render спит) — добираем факт оплаты опросом API."""
+    if PAYMENT_MODE != "yookassa": return
+    try:
+        r = _yk("GET", "/payments?status=succeeded&limit=20")
+    except Exception as e:
+        print("reconcile err:", e, flush=True); return
+    cutoff = time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime(time.time() - 48*3600))
+    for p in r.get("items", []):
+        if (p.get("created_at") or "") < cutoff or not p.get("paid"): continue
+        jid = (p.get("metadata") or {}).get("jid")
+        if not jid: continue
+        j = JOBS.get(jid)
+        if j and j["state"] == "awaiting_payment":
+            j["state"] = "paid"; j["payment_id"] = p["id"]; j["paid_at"] = time.time(); save_history()
+            notify(f"💰 Оплата найдена опросом ЮKassa (вебхук не дошёл)\n{j['name']} — {_sheets(j)} лист. — {j['total']} ₽\nЗаказ {jid} отправлен на печать")
+        elif not j and p["id"] not in LOST_NOTIFIED:
+            LOST_NOTIFIED.add(p["id"])
+            notify(f"❗ ОПЛАЧЕНО, НО ЗАКАЗА НЕТ НА СЕРВЕРЕ\n{p['amount']['value']} ₽, платёж {p['id']}\nЗаказ {jid} потерян при перезапуске. Верните деньги в кабинете ЮKassa.")
+
+def watchdog():
+    while True:
+        try:
+            reconcile_yookassa()
+            now = time.time()
+            for k, j in list(JOBS.items()):
+                if j["state"] in ("paid", "printing"):
+                    age = (now - j.get("paid_at", j.get("created", now))) / 60
+                    if age >= ALERT_AFTER_MIN and not j.get("alerted"):
+                        j["alerted"] = True; save_history()
+                        off = (now - AGENT_LAST_SEEN) > 180
+                        tail = "Агент/принтер НЕ на связи — проверьте компьютер у принтера." if off else "Агент на связи, печать не завершена — проверьте принтер: бумага, дубликат драйвера."
+                        notify(f"⚠️ ОПЛАЧЕНО, НО НЕ НАПЕЧАТАНО {int(age)} мин\n{j['name']} — {j['total']} ₽\nЗаказ {k}\n{tail}")
+                if j["state"] == "refund_failed" and not j.get("alerted_refund"):
+                    j["alerted_refund"] = True; save_history()
+                    notify(f"🛑 АВТОВОЗВРАТ НЕ ПРОШЁЛ\nЗаказ {k}, {j['total']} ₽\n{j.get('refund_msg','')[:200]}\nВерните вручную в кабинете ЮKassa.")
+        except Exception as e:
+            print("watchdog err:", e, flush=True)
+        time.sleep(WATCH_EVERY_SEC)
 
 CSS = """
 :root{--paper:#f5f2ea;--surface:#fffdf7;--ink:#191b21;--muted:#6d7078;--line:#e2dccd;
@@ -485,7 +551,9 @@ def set_pin(request: Request, newpin: str = Form(...)):
     return page(f'<div class="card"><p class="ok">PIN обновлён: {PIN or "отключён"}</p><a href="/admin/panel">Назад в панель</a></div>')
 
 def _agent(x_agent_token: str = Header(None)):
+    global AGENT_LAST_SEEN
     if not AGENT_TOKEN or x_agent_token != AGENT_TOKEN: raise HTTPException(401, "bad agent token")
+    AGENT_LAST_SEEN = time.time()
 
 @app.get("/agent/jobs")
 def agent_jobs(x_agent_token: str = Header(None)):
@@ -510,11 +578,13 @@ def agent_status(jid: str, d: dict = Body(...), x_agent_token: str = Header(None
     j["state"]=d.get("state","done"); j["msg"]=d.get("msg","")
     save_history()
     if j["state"]=="done":
+        notify(f"🖨 НАПЕЧАТАНО\n{j['name']} — {_sheets(j)} лист. — {j['total']} ₽\nЗаказ {jid}")
         try:
             Path(j["pdf"]).unlink(missing_ok=True)
             for f in DATA.glob(jid+"_*"): f.unlink(missing_ok=True)
         except Exception: pass
     if j["state"]=="error":
+        notify(f"⚠️ ОШИБКА ПЕЧАТИ\n{j['name']} — {j['total']} ₽\nЗаказ {jid}\n{j.get('msg','')[:200]}\nЗапускаю автовозврат.")
         refund_job(j)
     return {"ok":True}
 
@@ -530,7 +600,8 @@ def yk_webhook(d: dict = Body(...)):
                 j = JOBS.get(jid)
                 if j and j["state"]=="awaiting_payment":
                     if p.get("status")=="succeeded" and p.get("paid"):
-                        j["state"]="paid"; save_history()
+                        j["state"]="paid"; j["payment_id"]=pid; j["paid_at"]=time.time(); save_history()
+                        notify(f"💰 ОПЛАЧЕНО\n{j['name']} — {_sheets(j)} лист. — {j['total']} ₽\nЗаказ {jid} отправлен на печать")
                     elif p.get("status")=="canceled":
                         j["state"]="cancelled"; save_history()
         elif ev == "refund.succeeded":
@@ -541,3 +612,7 @@ def yk_webhook(d: dict = Body(...)):
     except Exception as e:
         print("yk webhook err:", e)
     return {"ok": True}
+
+
+threading.Thread(target=watchdog, daemon=True).start()
+print("watchdog started, telegram:", bool(TG_TOKEN and TG_CHAT), flush=True)
