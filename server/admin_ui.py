@@ -745,7 +745,8 @@ def install(app, globs):
         return HTMLResponse(t, status_code=getattr(r,"status_code",200))
 
     def panel(request: Request, days: int = 7, q: str = "", status: str = "all", sort: str = "ts", dir: str = "desc"):
-        guard(request)
+        try: guard(request)
+        except HTTPException: return RedirectResponse("/admin", status_code=303)
         return HTMLResponse(panel_html(days,q,status,sort,"asc" if dir=="asc" else "desc"))
 
     async def settings_save(request: Request):
