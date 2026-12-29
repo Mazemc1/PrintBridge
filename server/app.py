@@ -51,11 +51,55 @@ STATUS_COLOR = {
     "refund_failed": "var(--red)",
 }
 
+GH_TOKEN = os.getenv("GH_SYNC_TOKEN", "")
+GH_REPO = os.getenv("GH_SYNC_REPO", "Mazemc1/Brand_rnd")
+GH_PATH = os.getenv("GH_SYNC_PATH", ".printbridge/history.json")
+_gh_sha = None
+
+def _gh_req(method, url, body=None):
+    req = urllib.request.Request(url, method=method)
+    req.add_header("Authorization", "Bearer " + GH_TOKEN)
+    req.add_header("Accept", "application/vnd.github+json")
+    data = None
+    if body is not None:
+        data = json.dumps(body).encode(); req.add_header("Content-Type", "application/json")
+    with urllib.request.urlopen(req, data=data, timeout=15) as r:
+        return json.loads(r.read().decode())
+
+def gh_load():
+    global _gh_sha
+    if not GH_TOKEN: return None
+    try:
+        d = _gh_req("GET", f"https://api.github.com/repos/{GH_REPO}/contents/{GH_PATH}")
+        _gh_sha = d.get("sha")
+        return json.loads(b64.b64decode(d["content"]).decode())
+    except Exception:
+        return None
+
+def gh_save():
+    global _gh_sha
+    if not GH_TOKEN: return
+    body = {"message": "printbridge: history sync", "branch": "main",
+            "content": b64.b64encode(json.dumps(JOBS, ensure_ascii=False).encode()).decode()}
+    if _gh_sha: body["sha"] = _gh_sha
+    try:
+        d = _gh_req("PUT", f"https://api.github.com/repos/{GH_REPO}/contents/{GH_PATH}", body)
+        _gh_sha = d["content"]["sha"]
+    except urllib.error.HTTPError:
+        try:
+            d0 = _gh_req("GET", f"https://api.github.com/repos/{GH_REPO}/contents/{GH_PATH}")
+            body["sha"] = d0.get("sha")
+            d = _gh_req("PUT", f"https://api.github.com/repos/{GH_REPO}/contents/{GH_PATH}", body)
+            _gh_sha = d["content"]["sha"]
+        except Exception: pass
+    except Exception: pass
+
 def save_history():
     try:
         with open(HISTORY_FILE, "w", encoding="utf-8") as f:
             json.dump(JOBS, f, ensure_ascii=False, indent=2)
     except Exception: pass
+    gh_save()
 
 def load_history():
     if HISTORY_FILE.exists():
@@ -63,6 +107,9 @@ def load_history():
             with open(HISTORY_FILE, "r", encoding="utf-8") as f:
                 JOBS.update(json.load(f))
         except Exception: pass
+    if not JOBS:
+        remote = gh_load()
+        if remote: JOBS.update(remote)
 load_history()
 
 def _yk(method, path, body=None):
