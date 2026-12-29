@@ -618,3 +618,11 @@ def yk_webhook(d: dict = Body(...)):
 
 threading.Thread(target=watchdog, daemon=True).start()
 print("watchdog started, telegram:", bool(TG_TOKEN and TG_CHAT), flush=True)
+
+
+# --- Панель управления и отчёт (модуль admin_ui) ---
+try:
+    from server.admin_ui import install as _install_admin_ui
+except ImportError:
+    from admin_ui import install as _install_admin_ui
+_install_admin_ui(app, globals())
