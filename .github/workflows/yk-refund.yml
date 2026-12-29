@@ -1,0 +1,32 @@
+name: YooKassa refund
+on:
+  workflow_dispatch:
+    inputs:
+      payment_id:
+        description: ID plattezha
+        required: true
+jobs:
+  refund:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Refund
+        env:
+          SHOP: ${{ secrets.YOOKASSA_SHOP_ID }}
+          KEY: ${{ secrets.YOOKASSA_SECRET_KEY }}
+          PID: ${{ github.event.inputs.payment_id }}
+        run: |
+          curl -s -u "$SHOP:$KEY" "https://api.yookassa.ru/v3/payments/$PID" -o /tmp/p.json
+          python3 -c "
+          import json,os,uuid,urllib.request,urllib.error,base64
+          p=json.load(open('/tmp/p.json'))
+          print('payment:',p.get('status'),p.get('amount'),p.get('metadata'))
+          if p.get('status')!='succeeded': raise SystemExit('not refundable')
+          body={'payment_id':p['id'],'amount':p['amount']}
+          rec=p.get('receipt') or {}
+          if rec.get('items') and rec.get('customer'): body['receipt']={'customer':rec['customer'],'items':rec['items']}
+          req=urllib.request.Request('https://api.yookassa.ru/v3/refunds',method='POST',data=json.dumps(body).encode(),headers={'Content-Type':'application/json','Idempotence-Key':str(uuid.uuid4()),'Authorization':'Basic '+base64.b64encode((os.environ['SHOP']+':'+os.environ['KEY']).encode()).decode()})
+          try:
+              print('REFUND OK:',urllib.request.urlopen(req,timeout=30).read().decode()[:500])
+          except urllib.error.HTTPError as e:
+              print('REFUND ERR:',e.code,e.read().decode()[:500])
+          "
