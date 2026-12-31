@@ -14,22 +14,43 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 3
     steps:
-      - name: Check Timeweb API access and list cloud servers
+      - name: Check Timeweb Cloud API token (read-only)
         shell: bash
         env:
           TIMEWEB_API_KEY: ${{ secrets.TIMEWEB_API_KEY }}
         run: |
           set -euo pipefail
 
-          if [[ -z "${TIMEWEB_API_KEY:-}" ]]; then
+          RAW="${TIMEWEB_API_KEY:-}"
+          if [[ -z "$RAW" ]]; then
             echo "::error::GitHub Secret TIMEWEB_API_KEY is missing or empty."
             exit 1
           fi
 
-          echo "Checking Timeweb Cloud API token..."
+          # --- Безопасная диагностика формы токена (сам токен не печатается) ---
+          echo "Secret length (raw): ${#RAW}"
+          if [[ "$RAW" =~ [[:space:]] ]]; then
+            echo "::warning::В секрете есть пробелы или переносы строк - они будут удалены перед запросом."
+          fi
+          TOKEN="$(printf '%s' "$RAW" | tr -d '[:space:]')"
+          echo "Secret length (trimmed): ${#TOKEN}"
+          FP="$(printf '%s' "$TOKEN" | sha256sum | cut -c1-8)"
+          echo "Token fingerprint (sha256, first 8): $FP"
+          DOTS="$(awk -F'.' '{print NF-1}' <<< "$TOKEN")"
+          echo "Dots in token (JWT expects 2): $DOTS"
+          if [[ "$TOKEN" == eyJ* ]]; then
+            echo "Starts with JWT header (eyJ): yes"
+          else
+            echo "Starts with JWT header (eyJ): no"
+          fi
+          if [[ "$DOTS" -ne 2 ]]; then
+            echo "::warning::Токен не похож на JWT Timeweb Cloud. Вероятно, это ключ от обычного Timeweb (timeweb.com) или строка скопирована не полностью."
+          fi
+
+          # --- Запрос к API Timeweb Cloud ---
           code=$(curl --silent --show-error --output /tmp/timeweb.json --write-out "%{http_code}" \
             --connect-timeout 10 --max-time 30 \
-            -H "Authorization: Bearer ${TIMEWEB_API_KEY}" \
+            -H "Authorization: Bearer ${TOKEN}" \
             -H "Accept: application/json" \
             "https://api.timeweb.cloud/api/v1/servers")
 
@@ -37,7 +58,7 @@ jobs:
 
           case "$code" in
             200)
-              echo "Token accepted. Reading server inventory (read-only)..."
+              echo "Token accepted (HTTP 200). Reading server inventory (read-only)..."
               jq '{
                 total_servers: ((.servers // []) | length),
                 servers: [
@@ -45,12 +66,16 @@ jobs:
                   with_entries(select(.key | test("^(id|name|status|os|cpu|ram|memory|disk|ip|ips|preset|configuration|location|created_at|is_ddos_guard)$"; "i")))
                 ]
               }' /tmp/timeweb.json
+              echo "AUTH_OK=true" >> "$GITHUB_ENV"
               ;;
             401)
-              echo "::error::Timeweb rejected the token (401). Check that TIMEWEB_API_KEY is a valid Timeweb Cloud API token."
+              echo "::error::HTTP 401 - Timeweb Cloud отверг токен. Это НЕ успешное подключение. Создайте токен в панели timeweb.cloud, раздел API и Terraform, и обновите секрет TIMEWEB_API_KEY."
+              jq 'del(.token, .access_token, .password, .secret)' /tmp/timeweb.json 2>/dev/null || true
+              exit 1
               ;;
             403)
-              echo "::error::Token is recognized but lacks permission (403), or access is restricted."
+              echo "::error::HTTP 403 - токен распознан, но не хватает прав. Проверьте права токена в панели Timeweb Cloud."
+              exit 1
               ;;
             *)
               echo "::error::Timeweb API returned HTTP $code."
