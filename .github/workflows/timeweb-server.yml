@@ -1,0 +1,113 @@
+name: Timeweb Server Create
+
+on:
+  workflow_dispatch:
+    inputs:
+      preset_id:
+        description: "Preset ID (6749 = EKB 2cpu/4GB/50GB 1000rub)"
+        required: true
+        default: "6749"
+      os_id:
+        description: "OS ID (99 = Ubuntu 24.04)"
+        required: true
+        default: "99"
+      server_name:
+        description: "Server name"
+        required: true
+        default: "printbridge"
+      do_create:
+        description: "yes = create, no = dry-run only"
+        required: true
+        default: "no"
+
+permissions:
+  contents: read
+
+jobs:
+  create:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - name: Check balance, register SSH key, create server
+        shell: bash
+        env:
+          TW: ${{ secrets.TIMEWEB_API_KEY }}
+          PRESET: ${{ github.event.inputs.preset_id }}
+          OSID: ${{ github.event.inputs.os_id }}
+          SNAME: ${{ github.event.inputs.server_name }}
+          DOCREATE: ${{ github.event.inputs.do_create }}
+        run: |
+          set +e
+          TOKEN="$(printf '%s' "$TW" | tr -d '[:space:]')"
+          A="https://api.timeweb.cloud/api/v1"
+          H_AUTH="Authorization: Bearer ${TOKEN}"
+
+          echo "=== ACCOUNT ==="
+          curl -s -H "$H_AUTH" "$A/account/finances" | jq '.finances | {balance, hourly_cost, monthly_cost}'
+          curl -s -H "$H_AUTH" "$A/account/status" | jq '.status | {is_blocked}'
+
+          echo "=== EXISTING SERVERS ==="
+          curl -s -H "$H_AUTH" "$A/servers" | jq '{total: (.meta.total // 0), servers: [.servers[]? | {id,name,status,preset_id}]}'
+
+          echo "=== PRESET CHECK ==="
+          curl -s -H "$H_AUTH" "$A/presets/servers" -o /tmp/pr.json
+          jq --arg p "$PRESET" '.server_presets[] | select((.id|tostring)==$p) | {id,location,price,cpu,ram,disk,disk_type,description_short}' /tmp/pr.json
+
+          echo "=== SSH KEY ==="
+          PUB="ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAICykFFNt1B6dZSKvtTYHHlI8uGBJSqcsDzBGYtoVtsV0 printbridge-deploy"
+          curl -s -H "$H_AUTH" "$A/ssh-keys" -o /tmp/keys.json
+          KID=$(jq -r '[.ssh_keys[]? | select(.name=="printbridge-deploy")][0].id // empty' /tmp/keys.json)
+          if [[ -z "$KID" ]]; then
+            echo "registering new key..."
+            jq -n --arg n "printbridge-deploy" --arg b "$PUB" '{name:$n, body:$b}' > /tmp/kbody.json
+            code=$(curl -s -o /tmp/knew.json -w "%{http_code}" -X POST "$A/ssh-keys" \
+              -H "$H_AUTH" -H "Content-Type: application/json" -d @/tmp/kbody.json)
+            echo "POST /ssh-keys -> $code"
+            jq '{id: (.ssh_key.id // .id), name: (.ssh_key.name // .name)}' /tmp/knew.json 2>/dev/null || head -c 400 /tmp/knew.json
+            KID=$(jq -r '.ssh_key.id // .id // empty' /tmp/knew.json)
+          else
+            echo "key already exists: id=$KID"
+          fi
+          echo "SSH_KEY_ID=$KID"
+
+          if [[ "$DOCREATE" != "yes" ]]; then
+            echo "DRY-RUN: сервер НЕ создаётся. Запусти с do_create=yes для создания."
+            jq -n --arg p "$PRESET" --arg o "$OSID" --arg n "$SNAME" --arg k "$KID" \
+              '{planned_body: {name:$n, preset_id:($p|tonumber), os_id:($o|tonumber), ssh_keys:[($k|tonumber)], is_root_password_required:false}}'
+            exit 0
+          fi
+
+          echo "=== CREATE SERVER ==="
+          jq -n --arg p "$PRESET" --arg o "$OSID" --arg n "$SNAME" --arg k "$KID" \
+            '{name:$n, preset_id:($p|tonumber), os_id:($o|tonumber), ssh_keys:[($k|tonumber)], is_root_password_required:false}' > /tmp/body.json
+          cat /tmp/body.json
+          code=$(curl -s -o /tmp/srv.json -w "%{http_code}" -X POST "$A/servers" \
+            -H "$H_AUTH" -H "Content-Type: application/json" -d @/tmp/body.json)
+          echo "POST /servers -> $code"
+          jq 'del(.server.root_pass, .server.vnc_pass, .root_pass, .vnc_pass)' /tmp/srv.json 2>/dev/null || head -c 600 /tmp/srv.json
+          SID=$(jq -r '.server.id // empty' /tmp/srv.json)
+          if [[ -z "$SID" ]]; then echo "::error::Сервер не создан"; exit 1; fi
+          echo "SERVER_ID=$SID"
+          echo "$SID" > /tmp/sid.txt
+
+          echo "=== WAIT FOR IP ==="
+          for i in $(seq 1 24); do
+            sleep 10
+            curl -s -H "$H_AUTH" "$A/servers/$SID" -o /tmp/one.json
+            ST=$(jq -r '.server.status // "?"' /tmp/one.json)
+            IP=$(jq -r '(.server.ipv4.ip // .server.ip // empty)' /tmp/one.json)
+            echo "attempt $i: status=$ST ip=$IP"
+            if [[ -n "$IP" && "$ST" != "installing" && "$ST" != "creating" ]]; then break; fi
+          done
+          jq '.server | {id,name,status,ipv4,os,preset_id,location}' /tmp/one.json 2>/dev/null
+          echo "=== RESULT ==="
+          echo "SERVER_IP=$(jq -r '(.server.ipv4.ip // .server.ip // "none")' /tmp/one.json)"
+          exit 0
+      - name: Save server info
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: server-info
+          path: /tmp/one.json
+          if-no-files-found: ignore
+          retention-days: 3
