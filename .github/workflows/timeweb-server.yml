@@ -94,19 +94,30 @@ jobs:
           sed -i 's/^          //' /tmp/cloudinit.sh
           head -3 /tmp/cloudinit.sh
 
-          echo "=== CREATE SERVER ==="
+          echo "=== CREATE SERVER (перебор доступных тарифов) ==="
           PID=$(curl -s -H "$H_AUTH" "$A/projects" | jq -r '.projects[0].id')
           echo "project_id=$PID"
-          jq -n --arg p "$PRESET" --arg o "$OSID" --arg n "$SNAME" --arg k "$KID" \
-            --arg pr "$PID" --rawfile ci /tmp/cloudinit.sh \
-            '{name:$n, preset_id:($p|tonumber), os_id:($o|tonumber), ssh_keys_ids:[($k|tonumber)], project_id:($pr|tonumber), bandwidth:1000, cloud_init:$ci, comment:"PrintBridge prod"}' > /tmp/body.json
-          cat /tmp/body.json
-          code=$(curl -s -o /tmp/srv.json -w "%{http_code}" -X POST "$A/servers" \
-            -H "$H_AUTH" -H "Content-Type: application/json" -d @/tmp/body.json)
-          echo "POST /servers -> $code"
-          jq 'del(.server.root_pass, .server.vnc_pass, .root_pass, .vnc_pass)' /tmp/srv.json 2>/dev/null || head -c 600 /tmp/srv.json
-          SID=$(jq -r '.server.id // empty' /tmp/srv.json)
-          if [[ -z "$SID" ]]; then echo "::error::Сервер не создан"; exit 1; fi
+          SID=""
+          IFS=',' read -ra CAND <<< "$PRESET"
+          for P in "${CAND[@]}"; do
+            P="$(printf '%s' "$P" | tr -d ' ')"
+            [[ -z "$P" ]] && continue
+            jq -n --arg p "$P" --arg o "$OSID" --arg n "$SNAME" --arg k "$KID" \
+              --arg pr "$PID" --rawfile ci /tmp/cloudinit.sh \
+              '{name:$n, preset_id:($p|tonumber), os_id:($o|tonumber), ssh_keys_ids:[($k|tonumber)], project_id:($pr|tonumber), bandwidth:1000, cloud_init:$ci, comment:"PrintBridge prod"}' > /tmp/body.json
+            code=$(curl -s -o /tmp/srv.json -w "%{http_code}" -X POST "$A/servers" \
+              -H "$H_AUTH" -H "Content-Type: application/json" -d @/tmp/body.json)
+            echo "preset $P -> HTTP $code"
+            if [[ "$code" == "200" || "$code" == "201" ]]; then
+              SID=$(jq -r '.server.id // empty' /tmp/srv.json)
+              echo "CREATED preset=$P server_id=$SID"
+              jq '.server | {id,name,status,preset_id,location}' /tmp/srv.json 2>/dev/null
+              break
+            else
+              jq -c '{error_code, message}' /tmp/srv.json 2>/dev/null || head -c 200 /tmp/srv.json
+            fi
+          done
+          if [[ -z "$SID" ]]; then echo "::error::Ни один из тарифов не доступен (нет свободных узлов)"; exit 1; fi
           echo "SERVER_ID=$SID"
           echo "$SID" > /tmp/sid.txt
 
