@@ -1,0 +1,59 @@
+name: Timeweb Catalog
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  catalog:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Read Timeweb Cloud catalog (read-only)
+        shell: bash
+        env:
+          TIMEWEB_API_KEY: ${{ secrets.TIMEWEB_API_KEY }}
+        run: |
+          set -uo pipefail
+          TOKEN="$(printf '%s' "${TIMEWEB_API_KEY:-}" | tr -d '[:space:]')"
+          API="https://api.timeweb.cloud/api/v1"
+          probe () {
+            local path="$1"
+            local code
+            code=$(curl -s -o /tmp/out.json -w "%{http_code}" --max-time 25 \
+              -H "Authorization: Bearer ${TOKEN}" -H "Accept: application/json" "${API}${path}")
+            echo "### ${path} -> HTTP ${code}"
+            if [[ "$code" == "200" ]]; then
+              head -c 400 /tmp/out.json | tr -d '\n' ; echo
+              jq -r 'if type=="object" then (keys|join(",")) else "array" end' /tmp/out.json 2>/dev/null || true
+              cp /tmp/out.json "/tmp/$(echo "$path" | tr '/?&=' '____').json"
+            fi
+            echo
+          }
+          probe "/account/status"
+          probe "/account"
+          probe "/projects"
+          probe "/ssh-keys"
+          probe "/locations"
+          probe "/presets?limit=200"
+          probe "/configurations?limit=200"
+          probe "/os"
+          probe "/images?limit=50"
+          echo "=== BALANCE ==="
+          cat /tmp/_account_status.json 2>/dev/null | jq '{balance, monthly_cost, hourly_cost}' 2>/dev/null || true
+          echo "=== SSH KEYS ==="
+          cat /tmp/_ssh-keys.json 2>/dev/null | jq '[.ssh_keys[]? | {id,name}]' 2>/dev/null || true
+          echo "=== PROJECTS ==="
+          cat /tmp/_projects.json 2>/dev/null | jq '[.projects[]? | {id,name}]' 2>/dev/null || true
+          echo "=== PRESETS 2CPU/2GB ==="
+          for f in /tmp/_presets_limit_200.json /tmp/_configurations_limit_200.json; do
+            [[ -f "$f" ]] || continue
+            echo "-- $f"
+            jq -r '(.presets // .configurations // .server_presets // [])[]
+                   | select((.cpu==2) and ((.ram==2048) or (.ram==2) or (.memory==2048)))
+                   | {id, cpu, ram, disk: (.disk // .disk_size), price, location, description, name}' "$f" 2>/dev/null | head -80
+          done
+          echo "=== OS UBUNTU ==="
+          cat /tmp/_os.json 2>/dev/null | jq '[.os[]? | select(.name|test("Ubuntu";"i")) | {id,name,version}]' 2>/dev/null | head -60
