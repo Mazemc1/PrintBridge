@@ -58,27 +58,15 @@ jobs:
           curl -s -H "$H_AUTH" "$A/ssh-keys" -o /tmp/keys.json
           KID=$(jq -r '[.ssh_keys[]? | select(.name=="printbridge-deploy")][0].id // empty' /tmp/keys.json)
           if [[ -z "$KID" ]]; then
-            echo "registering new key..."
-            jq -n --arg n "printbridge-deploy" --arg b "$PUB" '{name:$n, body:$b}' > /tmp/kbody.json
+            echo "registering new key (body + is_default)..."
+            jq -n --arg n "printbridge-deploy" --arg b "$PUB" '{name:$n, body:$b, is_default:false}' > /tmp/kbody.json
             code=$(curl -s -o /tmp/knew.json -w "%{http_code}" -X POST "$A/ssh-keys" \
               -H "$H_AUTH" -H "Content-Type: application/json" -d @/tmp/kbody.json)
             echo "POST /ssh-keys -> $code"
-            echo "--- error body ---"; cat /tmp/knew.json; echo
+            jq '{id: (.ssh_key.id // .id), name: (.ssh_key.name // .name)}' /tmp/knew.json 2>/dev/null || cat /tmp/knew.json
             if [[ "$code" != "200" && "$code" != "201" ]]; then
-              echo "--- retry with public_key field ---"
-              jq -n --arg n "printbridge-deploy" --arg b "$PUB" '{name:$n, public_key:$b}' > /tmp/kbody2.json
-              code=$(curl -s -o /tmp/knew.json -w "%{http_code}" -X POST "$A/ssh-keys" \
-                -H "$H_AUTH" -H "Content-Type: application/json" -d @/tmp/kbody2.json)
-              echo "retry public_key -> $code"; cat /tmp/knew.json; echo
+              echo "--- error body ---"; cat /tmp/knew.json; echo
             fi
-            if [[ "$code" != "200" && "$code" != "201" ]]; then
-              echo "--- retry with key field ---"
-              jq -n --arg n "printbridge-deploy" --arg b "$PUB" '{name:$n, key:$b}' > /tmp/kbody3.json
-              code=$(curl -s -o /tmp/knew.json -w "%{http_code}" -X POST "$A/ssh-keys" \
-                -H "$H_AUTH" -H "Content-Type: application/json" -d @/tmp/kbody3.json)
-              echo "retry key -> $code"; cat /tmp/knew.json; echo
-            fi
-            jq '{id: (.ssh_key.id // .id), name: (.ssh_key.name // .name)}' /tmp/knew.json 2>/dev/null || head -c 400 /tmp/knew.json
             KID=$(jq -r '.ssh_key.id // .id // empty' /tmp/knew.json)
           else
             echo "key already exists: id=$KID"
