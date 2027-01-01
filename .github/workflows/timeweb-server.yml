@@ -80,9 +80,26 @@ jobs:
             exit 0
           fi
 
+          echo "=== CLOUD-INIT ==="
+          cat > /tmp/cloudinit.sh <<'CIEOF'
+          #!/bin/bash
+          set -x
+          export DEBIAN_FRONTEND=noninteractive
+          apt-get update -y
+          apt-get install -y docker.io curl ca-certificates
+          systemctl enable --now docker
+          mkdir -p /var/lib/printbridge /opt/printbridge
+          touch /var/lib/printbridge/.bootstrapped
+          CIEOF
+          sed -i 's/^          //' /tmp/cloudinit.sh
+          head -3 /tmp/cloudinit.sh
+
           echo "=== CREATE SERVER ==="
+          PID=$(curl -s -H "$H_AUTH" "$A/projects" | jq -r '.projects[0].id')
+          echo "project_id=$PID"
           jq -n --arg p "$PRESET" --arg o "$OSID" --arg n "$SNAME" --arg k "$KID" \
-            '{name:$n, preset_id:($p|tonumber), os_id:($o|tonumber), ssh_key_id:($k|tonumber), is_root_password_required:false}' > /tmp/body.json
+            --arg pr "$PID" --rawfile ci /tmp/cloudinit.sh \
+            '{name:$n, preset_id:($p|tonumber), os_id:($o|tonumber), ssh_keys_ids:[($k|tonumber)], project_id:($pr|tonumber), bandwidth:1000, cloud_init:$ci, comment:"PrintBridge prod"}' > /tmp/body.json
           cat /tmp/body.json
           code=$(curl -s -o /tmp/srv.json -w "%{http_code}" -X POST "$A/servers" \
             -H "$H_AUTH" -H "Content-Type: application/json" -d @/tmp/body.json)
