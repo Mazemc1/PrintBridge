@@ -11,54 +11,36 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
-      - name: Read Timeweb Cloud catalog (read-only)
+      - name: Fetch Timeweb Cloud catalog (read-only)
         shell: bash
         env:
           TIMEWEB_API_KEY: ${{ secrets.TIMEWEB_API_KEY }}
         run: |
           set +e
+          mkdir -p catalog
           TOKEN="$(printf '%s' "${TIMEWEB_API_KEY:-}" | tr -d '[:space:]')"
-          probe () {
-            local url="$1" tag="$2"
-            local code
-            code=$(curl -s -o "/tmp/${tag}.json" -w "%{http_code}" --max-time 25 \
-              -H "Authorization: Bearer ${TOKEN}" -H "Accept: application/json" "$url")
-            echo "### ${tag} -> HTTP ${code}"
-            if [[ "$code" != "200" ]]; then head -c 250 "/tmp/${tag}.json"; echo; fi
-          }
           A="https://api.timeweb.cloud/api"
-          probe "$A/v1/account/finances"      finances
-          probe "$A/v1/account/status"        accstatus
-          probe "$A/v1/presets/servers"       presets
-          probe "$A/v1/configurator/servers"  configurator
-          probe "$A/v1/os/servers"            oslist
-          probe "$A/v2/locations"             locations
-          probe "$A/v1/projects"              projects
-
-          echo "=== FINANCES ==="
-          jq '.finances // .' /tmp/finances.json 2>/dev/null | head -40
-          echo "=== ACCOUNT BLOCK FLAGS ==="
-          jq '.status | {is_blocked, is_permanent_blocked, is_documents_verified: (.is_documents_verified // "n/a"), balance: (.balance // "n/a")}' /tmp/accstatus.json 2>/dev/null
-          echo "=== PRESETS RAW keys ==="
-          jq 'keys' /tmp/presets.json
-          jq '(.presets // .servers_presets // .server_presets // [])[0:3]' /tmp/presets.json | head -70
-          echo "=== PRESETS ru-1 with 2GB ==="
-          jq -c '(.presets // [])[] | select((.location//"")=="ru-1")' /tmp/presets.json | head -30
-          echo "=== PRESETS: 2 vCPU / 2 GB ===
-          jq -r '(.presets // .servers_presets // [])[]
-                 | select(.cpu==2 and (.ram==2048 or .ram==2))
-                 | {id, cpu, ram, disk, price, location, description}' /tmp/presets.json 2>/dev/null | head -100
-          echo "=== PRESETS: cheapest 2GB any cpu ==="
-          jq -r '(.presets // [])[] | select(.ram==2048 or .ram==2) | {id,cpu,ram,disk,price,location}' /tmp/presets.json 2>/dev/null | head -60
-          echo "=== CONFIGURATOR sample ==="
-          jq '(.configurator // .configurators // .) | if type=="array" then .[0:2] else . end' /tmp/configurator.json 2>/dev/null | head -60
-          echo "=== OS RAW ==="
-          jq 'keys' /tmp/oslist.json
-          jq '(.os // .server_os // [])[0:4]' /tmp/oslist.json | head -50
-          echo "=== LOCATIONS RAW ==="
-          jq '(.locations // [])[0:6]' /tmp/locations.json | head -60
-          echo "=== OS: Ubuntu ===
-          jq -r '(.os // [])[] | select((.name//"")|test("Ubuntu";"i")) | {id,name,version}' /tmp/oslist.json 2>/dev/null | head -60
-          echo "=== LOCATIONS (ru) ==="
-          jq -r '(.locations // [])[] | {id,name,country,is_available: (.is_available // "n/a")}' /tmp/locations.json 2>/dev/null | head -60
+          probe () {
+            code=$(curl -s -o "catalog/$2.json" -w "%{http_code}" --max-time 25 \
+              -H "Authorization: Bearer ${TOKEN}" -H "Accept: application/json" "$A$1")
+            echo "$2 -> HTTP $code"
+          }
+          probe "/v1/account/finances"     finances
+          probe "/v1/account/status"       accstatus
+          probe "/v1/presets/servers"      presets
+          probe "/v1/configurator/servers" configurator
+          probe "/v1/os/servers"           oslist
+          probe "/v2/locations"            locations
+          probe "/v1/projects"             projects
+          probe "/v1/ssh-keys"             sshkeys
+          echo "--- cheapest ru-1 presets ---"
+          jq -r '.server_presets[] | select(.location=="ru-1") | [.price,.id,.cpu,.ram,.disk,.description_short] | @tsv' catalog/presets.json | sort -n | head -25
+          echo "--- os keys ---"
+          jq -r 'keys | join(",")' catalog/oslist.json
           exit 0
+      - name: Upload catalog
+        uses: actions/upload-artifact@v4
+        with:
+          name: timeweb-catalog
+          path: catalog/*.json
+          retention-days: 3
