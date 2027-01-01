@@ -39,7 +39,12 @@ jobs:
           jq '.finances // .' /tmp/finances.json 2>/dev/null | head -40
           echo "=== ACCOUNT BLOCK FLAGS ==="
           jq '.status | {is_blocked, is_permanent_blocked, is_documents_verified: (.is_documents_verified // "n/a"), balance: (.balance // "n/a")}' /tmp/accstatus.json 2>/dev/null
-          echo "=== PRESETS: 2 vCPU / 2 GB ==="
+          echo "=== PRESETS RAW keys ==="
+          jq 'keys' /tmp/presets.json
+          jq '(.presets // .servers_presets // .server_presets // [])[0:3]' /tmp/presets.json | head -70
+          echo "=== PRESETS ru-1 with 2GB ==="
+          jq -c '(.presets // [])[] | select((.location//"")=="ru-1")' /tmp/presets.json | head -30
+          echo "=== PRESETS: 2 vCPU / 2 GB ===
           jq -r '(.presets // .servers_presets // [])[]
                  | select(.cpu==2 and (.ram==2048 or .ram==2))
                  | {id, cpu, ram, disk, price, location, description}' /tmp/presets.json 2>/dev/null | head -100
@@ -47,7 +52,12 @@ jobs:
           jq -r '(.presets // [])[] | select(.ram==2048 or .ram==2) | {id,cpu,ram,disk,price,location}' /tmp/presets.json 2>/dev/null | head -60
           echo "=== CONFIGURATOR sample ==="
           jq '(.configurator // .configurators // .) | if type=="array" then .[0:2] else . end' /tmp/configurator.json 2>/dev/null | head -60
-          echo "=== OS: Ubuntu ==="
+          echo "=== OS RAW ==="
+          jq 'keys' /tmp/oslist.json
+          jq '(.os // .server_os // [])[0:4]' /tmp/oslist.json | head -50
+          echo "=== LOCATIONS RAW ==="
+          jq '(.locations // [])[0:6]' /tmp/locations.json | head -60
+          echo "=== OS: Ubuntu ===
           jq -r '(.os // [])[] | select((.name//"")|test("Ubuntu";"i")) | {id,name,version}' /tmp/oslist.json 2>/dev/null | head -60
           echo "=== LOCATIONS (ru) ==="
           jq -r '(.locations // [])[] | {id,name,country,is_available: (.is_available // "n/a")}' /tmp/locations.json 2>/dev/null | head -60
