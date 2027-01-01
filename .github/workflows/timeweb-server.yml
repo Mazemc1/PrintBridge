@@ -76,13 +76,13 @@ jobs:
           if [[ "$DOCREATE" != "yes" ]]; then
             echo "DRY-RUN: сервер НЕ создаётся. Запусти с do_create=yes для создания."
             jq -n --arg p "$PRESET" --arg o "$OSID" --arg n "$SNAME" --arg k "$KID" \
-              '{planned_body: {name:$n, preset_id:($p|tonumber), os_id:($o|tonumber), ssh_keys:(if $k=="" then [] else [($k|tonumber)] end), is_root_password_required:false}}'
+              '{planned_body: {name:$n, preset_id:($p|tonumber), os_id:($o|tonumber), ssh_key_id:(if $k=="" then null else ($k|tonumber) end), is_root_password_required:false}}'
             exit 0
           fi
 
           echo "=== CREATE SERVER ==="
           jq -n --arg p "$PRESET" --arg o "$OSID" --arg n "$SNAME" --arg k "$KID" \
-            '{name:$n, preset_id:($p|tonumber), os_id:($o|tonumber), ssh_keys:[($k|tonumber)], is_root_password_required:false}' > /tmp/body.json
+            '{name:$n, preset_id:($p|tonumber), os_id:($o|tonumber), ssh_key_id:($k|tonumber), is_root_password_required:false}' > /tmp/body.json
           cat /tmp/body.json
           code=$(curl -s -o /tmp/srv.json -w "%{http_code}" -X POST "$A/servers" \
             -H "$H_AUTH" -H "Content-Type: application/json" -d @/tmp/body.json)
