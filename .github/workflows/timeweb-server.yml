@@ -19,6 +19,10 @@ on:
         description: "yes = create, no = dry-run only"
         required: true
         default: "no"
+      delete_server_id:
+        description: "ID сервера для УДАЛЕНИЯ (пусто = не удалять)"
+        required: false
+        default: ""
 
 permissions:
   contents: read
@@ -36,6 +40,7 @@ jobs:
           OSID: ${{ github.event.inputs.os_id }}
           SNAME: ${{ github.event.inputs.server_name }}
           DOCREATE: ${{ github.event.inputs.do_create }}
+          DELID: ${{ github.event.inputs.delete_server_id }}
         run: |
           set +e
           TOKEN="$(printf '%s' "$TW" | tr -d '[:space:]')"
@@ -45,6 +50,19 @@ jobs:
           echo "=== ACCOUNT ==="
           curl -s -H "$H_AUTH" "$A/account/finances" | jq '.finances | {balance, hourly_cost, monthly_cost}'
           curl -s -H "$H_AUTH" "$A/account/status" | jq '.status | {is_blocked}'
+
+          if [[ -n "$DELID" ]]; then
+            echo "=== DELETE SERVER $DELID ==="
+            code=$(curl -s -o /tmp/del.json -w "%{http_code}" -X DELETE "$A/servers/$DELID" -H "$H_AUTH")
+            echo "DELETE /servers/$DELID -> $code"
+            head -c 300 /tmp/del.json; echo
+            echo "=== PUBLIC IPs (нужно удалить, иначе 200 руб/мес капает) ==="
+            curl -s -H "$H_AUTH" "https://api.timeweb.cloud/api/v1/public-ip" -o /tmp/ips.json
+            head -c 600 /tmp/ips.json; echo
+            echo "=== BALANCE AFTER ==="
+            curl -s -H "$H_AUTH" "$A/account/finances" | jq '.finances | {balance, hourly_cost, monthly_cost}'
+            exit 0
+          fi
 
           echo "=== EXISTING SERVERS ==="
           curl -s -H "$H_AUTH" "$A/servers" | jq '{total: (.meta.total // 0), servers: [.servers[]? | {id,name,status,preset_id}]}'
