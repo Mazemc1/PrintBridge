@@ -35,7 +35,7 @@ jobs:
           probe "/v1/ssh-keys"             sshkeys
           probe "/v1/servers"              servers
           echo "--- SERVERS ---"
-          jq -r '.servers[]? | [.id,.name,.status,.location,(.ipv4.ip // .ip // "-"),(.preset_id//"-")] | @tsv' catalog/servers.json
+          jq -r '.servers[]? | [.id,.name,.status,.location,([.networks[]?.ips[]?.ip] | join(",")),(.preset_id//"-")] | @tsv' catalog/servers.json
           echo "--- EKB/KZN availability (наличие узлов проверяется при создании) ---"
           jq -r '.server_presets[] | select(.location=="ru-4" or .location=="ru-5") | [.price,.id,.location,.description_short] | @tsv' catalog/presets.json | sort -n
           echo "--- cheapest ru-1 presets ---"
