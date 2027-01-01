@@ -16,44 +16,39 @@ jobs:
         env:
           TIMEWEB_API_KEY: ${{ secrets.TIMEWEB_API_KEY }}
         run: |
-          set -uo pipefail
+          set +e
           TOKEN="$(printf '%s' "${TIMEWEB_API_KEY:-}" | tr -d '[:space:]')"
-          API="https://api.timeweb.cloud/api/v1"
           probe () {
-            local path="$1"
+            local url="$1" tag="$2"
             local code
-            code=$(curl -s -o /tmp/out.json -w "%{http_code}" --max-time 25 \
-              -H "Authorization: Bearer ${TOKEN}" -H "Accept: application/json" "${API}${path}")
-            echo "### ${path} -> HTTP ${code}"
-            if [[ "$code" == "200" ]]; then
-              head -c 400 /tmp/out.json | tr -d '\n' ; echo
-              jq -r 'if type=="object" then (keys|join(",")) else "array" end' /tmp/out.json 2>/dev/null || true
-              cp /tmp/out.json "/tmp/$(echo "$path" | tr '/?&=' '____').json"
-            fi
-            echo
+            code=$(curl -s -o "/tmp/${tag}.json" -w "%{http_code}" --max-time 25 \
+              -H "Authorization: Bearer ${TOKEN}" -H "Accept: application/json" "$url")
+            echo "### ${tag} -> HTTP ${code}"
+            if [[ "$code" != "200" ]]; then head -c 250 "/tmp/${tag}.json"; echo; fi
           }
-          probe "/account/status"
-          probe "/account"
-          probe "/projects"
-          probe "/ssh-keys"
-          probe "/locations"
-          probe "/presets?limit=200"
-          probe "/configurations?limit=200"
-          probe "/os"
-          probe "/images?limit=50"
-          echo "=== BALANCE ==="
-          cat /tmp/_account_status.json 2>/dev/null | jq '{balance, monthly_cost, hourly_cost}' 2>/dev/null || true
-          echo "=== SSH KEYS ==="
-          cat /tmp/_ssh-keys.json 2>/dev/null | jq '[.ssh_keys[]? | {id,name}]' 2>/dev/null || true
-          echo "=== PROJECTS ==="
-          cat /tmp/_projects.json 2>/dev/null | jq '[.projects[]? | {id,name}]' 2>/dev/null || true
-          echo "=== PRESETS 2CPU/2GB ==="
-          for f in /tmp/_presets_limit_200.json /tmp/_configurations_limit_200.json; do
-            [[ -f "$f" ]] || continue
-            echo "-- $f"
-            jq -r '(.presets // .configurations // .server_presets // [])[]
-                   | select((.cpu==2) and ((.ram==2048) or (.ram==2) or (.memory==2048)))
-                   | {id, cpu, ram, disk: (.disk // .disk_size), price, location, description, name}' "$f" 2>/dev/null | head -80
-          done
-          echo "=== OS UBUNTU ==="
-          cat /tmp/_os.json 2>/dev/null | jq '[.os[]? | select(.name|test("Ubuntu";"i")) | {id,name,version}]' 2>/dev/null | head -60
+          A="https://api.timeweb.cloud/api"
+          probe "$A/v1/account/finances"      finances
+          probe "$A/v1/account/status"        accstatus
+          probe "$A/v1/presets/servers"       presets
+          probe "$A/v1/configurator/servers"  configurator
+          probe "$A/v1/os/servers"            oslist
+          probe "$A/v2/locations"             locations
+          probe "$A/v1/projects"              projects
+
+          echo "=== FINANCES ==="
+          jq '.finances // .' /tmp/finances.json 2>/dev/null | head -40
+          echo "=== ACCOUNT BLOCK FLAGS ==="
+          jq '.status | {is_blocked, is_permanent_blocked, is_documents_verified: (.is_documents_verified // "n/a"), balance: (.balance // "n/a")}' /tmp/accstatus.json 2>/dev/null
+          echo "=== PRESETS: 2 vCPU / 2 GB ==="
+          jq -r '(.presets // .servers_presets // [])[]
+                 | select(.cpu==2 and (.ram==2048 or .ram==2))
+                 | {id, cpu, ram, disk, price, location, description}' /tmp/presets.json 2>/dev/null | head -100
+          echo "=== PRESETS: cheapest 2GB any cpu ==="
+          jq -r '(.presets // [])[] | select(.ram==2048 or .ram==2) | {id,cpu,ram,disk,price,location}' /tmp/presets.json 2>/dev/null | head -60
+          echo "=== CONFIGURATOR sample ==="
+          jq '(.configurator // .configurators // .) | if type=="array" then .[0:2] else . end' /tmp/configurator.json 2>/dev/null | head -60
+          echo "=== OS: Ubuntu ==="
+          jq -r '(.os // [])[] | select((.name//"")|test("Ubuntu";"i")) | {id,name,version}' /tmp/oslist.json 2>/dev/null | head -60
+          echo "=== LOCATIONS (ru) ==="
+          jq -r '(.locations // [])[] | {id,name,country,is_available: (.is_available // "n/a")}' /tmp/locations.json 2>/dev/null | head -60
+          exit 0
