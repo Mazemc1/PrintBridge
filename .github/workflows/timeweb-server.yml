@@ -82,7 +82,7 @@ jobs:
 
           echo "=== CLOUD-INIT ==="
           cat > /tmp/cloudinit.sh <<'CIEOF'
-          #!/bin/bash
+          #!/bin/sh
           set -x
           export DEBIAN_FRONTEND=noninteractive
           apt-get update -y
