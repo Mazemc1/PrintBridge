@@ -63,6 +63,21 @@ jobs:
             code=$(curl -s -o /tmp/knew.json -w "%{http_code}" -X POST "$A/ssh-keys" \
               -H "$H_AUTH" -H "Content-Type: application/json" -d @/tmp/kbody.json)
             echo "POST /ssh-keys -> $code"
+            echo "--- error body ---"; cat /tmp/knew.json; echo
+            if [[ "$code" != "200" && "$code" != "201" ]]; then
+              echo "--- retry with public_key field ---"
+              jq -n --arg n "printbridge-deploy" --arg b "$PUB" '{name:$n, public_key:$b}' > /tmp/kbody2.json
+              code=$(curl -s -o /tmp/knew.json -w "%{http_code}" -X POST "$A/ssh-keys" \
+                -H "$H_AUTH" -H "Content-Type: application/json" -d @/tmp/kbody2.json)
+              echo "retry public_key -> $code"; cat /tmp/knew.json; echo
+            fi
+            if [[ "$code" != "200" && "$code" != "201" ]]; then
+              echo "--- retry with key field ---"
+              jq -n --arg n "printbridge-deploy" --arg b "$PUB" '{name:$n, key:$b}' > /tmp/kbody3.json
+              code=$(curl -s -o /tmp/knew.json -w "%{http_code}" -X POST "$A/ssh-keys" \
+                -H "$H_AUTH" -H "Content-Type: application/json" -d @/tmp/kbody3.json)
+              echo "retry key -> $code"; cat /tmp/knew.json; echo
+            fi
             jq '{id: (.ssh_key.id // .id), name: (.ssh_key.name // .name)}' /tmp/knew.json 2>/dev/null || head -c 400 /tmp/knew.json
             KID=$(jq -r '.ssh_key.id // .id // empty' /tmp/knew.json)
           else
@@ -73,7 +88,7 @@ jobs:
           if [[ "$DOCREATE" != "yes" ]]; then
             echo "DRY-RUN: сервер НЕ создаётся. Запусти с do_create=yes для создания."
             jq -n --arg p "$PRESET" --arg o "$OSID" --arg n "$SNAME" --arg k "$KID" \
-              '{planned_body: {name:$n, preset_id:($p|tonumber), os_id:($o|tonumber), ssh_keys:[($k|tonumber)], is_root_password_required:false}}'
+              '{planned_body: {name:$n, preset_id:($p|tonumber), os_id:($o|tonumber), ssh_keys:(if $k=="" then [] else [($k|tonumber)] end), is_root_password_required:false}}'
             exit 0
           fi
 
